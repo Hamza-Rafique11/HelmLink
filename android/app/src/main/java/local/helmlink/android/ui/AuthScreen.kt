@@ -83,7 +83,7 @@ fun AuthScreen(
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = state.serverUrl,
-                onValueChange = { state.updateServerUrl(it) },
+                onValueChange = { state.updateServerUrl(it, trimSlash = false) },
                 placeholder = { Text("http://192.168.1.15:8080") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
