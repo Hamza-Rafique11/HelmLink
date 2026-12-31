@@ -1,0 +1,131 @@
+package local.helmlink.android.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import local.helmlink.android.HelmLinkApplication
+
+class MainActivity : ComponentActivity() {
+    private val appState: AppState
+        get() = (application as HelmLinkApplication).appState
+
+    private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim() ?: return@registerForActivityResult
+        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            appState.updateServerUrl(raw)
+        }
+    }
+
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            appState.startSharing(data)
+        } else {
+            appState.statusBanner = "Screen sharing permission was cancelled."
+        }
+    }
+
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requestMediaProjection()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        appState.ensureBooted()
+
+        setContent {
+            HelmLinkTheme {
+                when {
+                    !appState.signedIn -> AuthScreen(
+                        state = appState,
+                        onScanQr = { launchQrScanner() }
+                    )
+                    appState.activeTarget != null -> ViewerScreen(
+                        state = appState,
+                        target = appState.activeTarget!!,
+                        onExit = { appState.activeTarget = null }
+                    )
+                    appState.showSettings -> SettingsScreen(
+                        state = appState,
+                        onBack = { appState.showSettings = false }
+                    )
+                    else -> DevicesScreen(
+                        state = appState,
+                        onRequestShare = { beginShareFlow() },
+                        onOpenAccessibilitySettings = {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    )
+                }
+
+                // Incoming connection approval dialog (local Keystore policy prompt)
+                appState.incomingPrompt?.let { prompt ->
+                    AlertDialog(
+                        onDismissRequest = { prompt.decision.complete(false) },
+                        containerColor = HlSurface,
+                        title = { Text("${prompt.fromName} wants to connect", color = HlInk) },
+                        text = {
+                            Text(
+                                "Verified device \"${prompt.fromName}\" (${prompt.fromPlatform}) requests ${prompt.mode} access to this phone.",
+                                color = HlMuted
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { prompt.decision.complete(true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
+                            ) { Text("Allow") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { prompt.decision.complete(false) }) {
+                                Text("Decline", color = HlDanger)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        appState.refreshAccessibility()
+        appState.signal?.nudge()
+    }
+
+    private fun launchQrScanner() {
+        val opts = ScanOptions().apply {
+            setPrompt("Scan the QR code from HelmLink Control Center on your PC")
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+        }
+        qrLauncher.launch(opts)
+    }
+
+    private fun beginShareFlow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestMediaProjection()
+        }
+    }
+
+    private fun requestMediaProjection() {
+        val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+}

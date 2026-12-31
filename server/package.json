@@ -1,0 +1,21 @@
+{
+  "name": "helmlink-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HelmLink self-hosted account, device trust, and WebRTC signaling server",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --no-warnings src/index.js",
+    "dev": "node --no-warnings --watch src/index.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  }
+}

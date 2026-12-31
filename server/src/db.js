@@ -1,0 +1,252 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id              TEXT PRIMARY KEY,
+  email           TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name            TEXT NOT NULL,
+  pass_hash       TEXT NOT NULL,
+  token_version   INTEGER NOT NULL DEFAULT 1,
+  totp_secret     TEXT,
+  totp_enabled    INTEGER NOT NULL DEFAULT 0,
+  totp_last_step  INTEGER,
+  recovery_codes  TEXT,
+  created_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at  INTEGER NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS devices (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name              TEXT NOT NULL,
+  platform          TEXT NOT NULL,
+  caps              TEXT NOT NULL,
+  token_hash        TEXT NOT NULL UNIQUE,
+  public_key        TEXT NOT NULL,
+  trusted           INTEGER NOT NULL DEFAULT 0,
+  endorsed_by       TEXT,
+  endorsement       TEXT,
+  require_approval  INTEGER NOT NULL DEFAULT 1,
+  allow_control     INTEGER NOT NULL DEFAULT 1,
+  created_at        INTEGER NOT NULL,
+  last_seen_at      INTEGER,
+  recovery_until    INTEGER,
+  revoked_at        INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_device  TEXT NOT NULL,
+  to_device    TEXT NOT NULL,
+  mode         TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  started_at   INTEGER NOT NULL,
+  ended_at     INTEGER,
+  end_reason   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, started_at);
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,
+  detail      TEXT,
+  ip          TEXT,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_user ON security_events(user_id, created_at);
+`;
+
+const now = () => Date.now();
+
+export function openDb(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(SCHEMA);
+
+  const q = {
+    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
+    userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    insertUser: db.prepare('INSERT INTO users (id, email, name, pass_hash, token_version, created_at) VALUES (?, ?, ?, ?, 1, ?)'),
+    updateUserName: db.prepare('UPDATE users SET name = ? WHERE id = ?'),
+    updateUserPass: db.prepare('UPDATE users SET pass_hash = ?, token_version = token_version + 1 WHERE id = ?'),
+    bumpTokenVersion: db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?'),
+    setTotpSecret: db.prepare('UPDATE users SET totp_secret = ?, totp_enabled = 0, recovery_codes = NULL WHERE id = ?'),
+    enableTotp: db.prepare('UPDATE users SET totp_enabled = 1, recovery_codes = ? WHERE id = ?'),
+    setTotpStep: db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?'),
+    disableTotp: db.prepare('UPDATE users SET totp_secret = NULL, totp_enabled = 0, recovery_codes = NULL, token_version = token_version + 1 WHERE id = ?'),
+    setRecovery: db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?'),
+    deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+
+    insertRefresh: db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'),
+    refreshByHash: db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?'),
+    deleteRefresh: db.prepare('DELETE FROM refresh_tokens WHERE token_hash = ?'),
+    deleteUserRefresh: db.prepare('DELETE FROM refresh_tokens WHERE user_id = ?'),
+    purgeRefresh: db.prepare('DELETE FROM refresh_tokens WHERE expires_at < ?'),
+    purgeEvents: db.prepare('DELETE FROM security_events WHERE created_at < ?'),
+    purgeSessions: db.prepare('DELETE FROM sessions WHERE started_at < ? AND ended_at IS NOT NULL'),
+
+    insertDevice: db.prepare(`INSERT INTO devices (id, user_id, name, platform, caps, token_hash, public_key, trusted, require_approval, allow_control, created_at)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`),
+    devicesByUser: db.prepare('SELECT * FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at'),
+    revokedByUser: db.prepare('SELECT * FROM devices WHERE user_id = ? AND revoked_at IS NOT NULL ORDER BY created_at'),
+    countDevices: db.prepare('SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND revoked_at IS NULL'),
+    countTrusted: db.prepare('SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND trusted = 1 AND revoked_at IS NULL'),
+    countEverTrusted: db.prepare('SELECT COUNT(*) AS n FROM devices WHERE user_id = ? AND trusted = 1'),
+    setDeviceRecovery: db.prepare('UPDATE devices SET recovery_until = ? WHERE id = ?'),
+    dueRecovery: db.prepare(`SELECT * FROM devices WHERE recovery_until IS NOT NULL AND recovery_until <= ?
+                             AND trusted = 0 AND revoked_at IS NULL ORDER BY recovery_until`),
+    deviceById: db.prepare('SELECT * FROM devices WHERE id = ? AND revoked_at IS NULL'),
+    deviceByToken: db.prepare('SELECT * FROM devices WHERE token_hash = ?'),
+    updateDevice: db.prepare('UPDATE devices SET name = ?, require_approval = ?, allow_control = ? WHERE id = ?'),
+    updateDeviceCaps: db.prepare('UPDATE devices SET caps = ?, platform = ? WHERE id = ?'),
+    trustDevice: db.prepare('UPDATE devices SET trusted = 1, endorsed_by = ?, endorsement = ?, recovery_until = NULL WHERE id = ?'),
+    touchDevice: db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?'),
+    revokeDevice: db.prepare("UPDATE devices SET revoked_at = ?, token_hash = 'revoked:' || id WHERE id = ?"),
+
+    insertSession: db.prepare(`INSERT INTO sessions (id, user_id, from_device, to_device, mode, status, started_at)
+                               VALUES (?, ?, ?, ?, ?, 'pending', ?)`),
+    setSessionStatus: db.prepare('UPDATE sessions SET status = ? WHERE id = ?'),
+    endSession: db.prepare('UPDATE sessions SET status = ?, ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL'),
+    sessionsByUser: db.prepare(`SELECT s.*, f.name AS from_name, t.name AS to_name FROM sessions s
+                                LEFT JOIN devices f ON f.id = s.from_device
+                                LEFT JOIN devices t ON t.id = s.to_device
+                                WHERE s.user_id = ? ORDER BY s.started_at DESC LIMIT ?`),
+    closeDangling: db.prepare("UPDATE sessions SET status = 'ended', ended_at = ?, end_reason = 'server-restart' WHERE ended_at IS NULL"),
+
+    insertEvent: db.prepare('INSERT INTO security_events (user_id, kind, detail, ip, created_at) VALUES (?, ?, ?, ?, ?)'),
+    eventsByUser: db.prepare('SELECT kind, detail, ip, created_at FROM security_events WHERE user_id = ? ORDER BY id DESC LIMIT ?'),
+  };
+
+  q.closeDangling.run(now());
+
+  return {
+    raw: db,
+    close: () => db.close(),
+
+    findUserByEmail: (email) => q.userByEmail.get(email) ?? null,
+    findUser: (id) => q.userById.get(id) ?? null,
+    createUser({ email, name, passHash }) {
+      const id = crypto.randomUUID();
+      q.insertUser.run(id, email, name, passHash, now());
+      return q.userById.get(id);
+    },
+    setUserName: (id, name) => q.updateUserName.run(name, id),
+    setUserPassword: (id, hash) => q.updateUserPass.run(hash, id),
+    bumpTokenVersion: (id) => q.bumpTokenVersion.run(id),
+    setTotpSecret: (id, enc) => q.setTotpSecret.run(enc, id),
+    enableTotp: (id, recoveryHashes) => q.enableTotp.run(JSON.stringify(recoveryHashes), id),
+    setTotpStep: (id, step) => q.setTotpStep.run(step, id),
+    disableTotp: (id) => q.disableTotp.run(id),
+    setRecoveryCodes: (id, hashes) => q.setRecovery.run(JSON.stringify(hashes), id),
+    deleteUser: (id) => q.deleteUser.run(id),
+
+    addRefresh: (hash, userId, ttlMs) => q.insertRefresh.run(hash, userId, now() + ttlMs, now()),
+    takeRefresh(hash) {
+      const row = q.refreshByHash.get(hash);
+      if (row) q.deleteRefresh.run(hash);
+      if (!row || row.expires_at < now()) return null;
+      return row;
+    },
+    dropRefresh: (hash) => q.deleteRefresh.run(hash),
+    dropAllRefresh: (userId) => q.deleteUserRefresh.run(userId),
+    purgeExpired: () => q.purgeRefresh.run(now()),
+    purgeHistory(maxAgeMs) {
+      const cutoff = now() - maxAgeMs;
+      q.purgeEvents.run(cutoff);
+      q.purgeSessions.run(cutoff);
+    },
+
+    createDevice({ userId, name, platform, caps, tokenHash, publicKey, trusted, requireApproval = true }) {
+      const id = crypto.randomUUID();
+      q.insertDevice.run(
+        id,
+        userId,
+        name,
+        platform,
+        JSON.stringify(caps),
+        tokenHash,
+        publicKey,
+        trusted ? 1 : 0,
+        requireApproval ? 1 : 0,
+        now(),
+      );
+      return q.deviceById.get(id);
+    },
+    listDevices: (userId) => q.devicesByUser.all(userId),
+    listRevokedDevices: (userId) => q.revokedByUser.all(userId),
+    countDevices: (userId) => q.countDevices.get(userId).n,
+    countTrusted: (userId) => q.countTrusted.get(userId).n,
+    countEverTrusted: (userId) => q.countEverTrusted.get(userId).n,
+    setRecovery: (id, until) => q.setDeviceRecovery.run(until, id),
+    dueRecovery: () => q.dueRecovery.all(now()),
+    findDevice: (id) => q.deviceById.get(id) ?? null,
+    findDeviceByTokenHash: (hash) => q.deviceByToken.get(hash) ?? null,
+    updateDevice: (id, { name, requireApproval, allowControl }) =>
+      q.updateDevice.run(name, requireApproval ? 1 : 0, allowControl ? 1 : 0, id),
+    updateDeviceCaps: (id, caps, platform) => q.updateDeviceCaps.run(JSON.stringify(caps), platform, id),
+    trustDevice: (id, endorsedBy, endorsement) => q.trustDevice.run(endorsedBy, endorsement, id),
+    touchDevice: (id) => q.touchDevice.run(now(), id),
+    deleteDevice: (id) => q.revokeDevice.run(now(), id),
+
+    logSessionStart: (s) => q.insertSession.run(s.id, s.userId, s.from, s.to, s.mode, now()),
+    logSessionActive: (id) => q.setSessionStatus.run('active', id),
+    logSessionEnd: (id, status, reason) => q.endSession.run(status, now(), reason ?? null, id),
+    listSessions: (userId, limit = 50) => q.sessionsByUser.all(userId, limit),
+
+    logEvent: (userId, kind, detail, ip) => q.insertEvent.run(userId, kind, detail ?? null, ip ?? null, now()),
+    listEvents: (userId, limit = 50) => q.eventsByUser.all(userId, limit),
+  };
+}
+
+export const revokedKey = (row) => ({
+  id: row.id,
+  name: row.name,
+  publicKey: row.public_key,
+  trusted: !!row.trusted,
+  endorsedBy: row.endorsed_by,
+  endorsement: row.endorsement,
+  revoked: true,
+});
+
+export function publicDevice(row, online = false) {
+  return {
+    id: row.id,
+    name: row.name,
+    platform: row.platform,
+    caps: JSON.parse(row.caps),
+    publicKey: row.public_key,
+    trusted: !!row.trusted,
+    endorsedBy: row.endorsed_by,
+    endorsement: row.endorsement,
+    requireApproval: !!row.require_approval,
+    recoveryUntil: row.recovery_until ?? null,
+    allowControl: !!row.allow_control,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+    online,
+  };
+}
+
+export const publicUser = (u) => ({
+  id: u.id,
+  email: u.email,
+  name: u.name,
+  createdAt: u.created_at,
+  twoFactor: !!u.totp_enabled,
+});

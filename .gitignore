@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Runtime & local database / secrets
+server/data/
+deploy/.env
+*.db
+*.db-wal
+*.db-shm
+*.env
+!deploy/.env.example
+
+# Desktop & Windows installer build outputs (hosted via GitHub Releases)
+desktop/web-bundle/
+desktop/dist/
+dist/
+installer/_stage/
+installer/*.exe
+installer/*.zip
+HelmLink-Launcher.exe
+
+# Android Gradle & IDE build outputs (APK built automatically via GitHub Actions)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.apk
+android/*.iml
+
+# OS & logs
+*.log
+.DS_Store
+Thumbs.db

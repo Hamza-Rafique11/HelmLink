@@ -1,0 +1,81 @@
+{
+  "name": "helmlink-desktop",
+  "productName": "HelmLink",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HelmLink Desktop: end-to-end encrypted remote screen, input, clipboard, and file control",
+  "type": "module",
+  "main": "src/main.js",
+  "scripts": {
+    "bundle-web": "node scripts/copy-web.mjs",
+    "start": "npm run bundle-web && electron .",
+    "dev": "npm run bundle-web && cross-env HELMLINK_SERVER=http://localhost:8080 electron .",
+    "test": "node --test test/*.test.js",
+    "dist:win": "npm run bundle-web && electron-builder --win --x64 --publish never",
+    "dist:mac": "npm run bundle-web && electron-builder --mac --publish never",
+    "dist:linux": "npm run bundle-web && electron-builder --linux --publish never"
+  },
+  "dependencies": {
+    "@nut-tree-fork/libnut-darwin": "^2.7.5",
+    "@nut-tree-fork/libnut-linux": "^2.7.5",
+    "@nut-tree-fork/libnut-win32": "^2.7.5",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "local.helmlink.desktop",
+    "productName": "HelmLink",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "web-bundle/**",
+      "app-config.json",
+      "build/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/*.node"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "files": [
+        "!node_modules/@nut-tree-fork/libnut-linux/**",
+        "!node_modules/@nut-tree-fork/libnut-darwin/**"
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "hardenedRuntime": true,
+      "files": [
+        "!node_modules/@nut-tree-fork/libnut-linux/**",
+        "!node_modules/@nut-tree-fork/libnut-win32/**"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "files": [
+        "!node_modules/@nut-tree-fork/libnut-win32/**",
+        "!node_modules/@nut-tree-fork/libnut-darwin/**"
+      ]
+    }
+  }
+}

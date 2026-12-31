@@ -1,0 +1,16 @@
+{
+  "name": "HelmLink",
+  "short_name": "HelmLink",
+  "description": "Hardened self-hosted end-to-end encrypted remote control",
+  "start_url": "/app.html",
+  "display": "standalone",
+  "background_color": "#0f1720",
+  "theme_color": "#0f1720",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HelmLink</string>
+    <string name="accessibility_service_label">HelmLink Remote Touch</string>
+    <string name="accessibility_service_description">Performs taps, swipes, navigation buttons, and text entry from your cryptographically verified HelmLink devices during an active session. Never reads or uploads screen content.</string>
+</resources>

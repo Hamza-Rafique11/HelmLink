@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Allows self-hosted LAN HTTP (e.g. http://192.168.x.x:8080) as well as HTTPS.
+     All remote screen, input, clipboard, and file traffic is still end-to-end encrypted
+     via WebRTC DTLS/SRTP with Ed25519-pinned device identities. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HelmLink — Encrypted Self-Hosted Remote Control</title>
+  <meta name="theme-color" content="#0f1720">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/auth-page.js"></script>
+</head>
+<body class="auth-body">
+  <main class="auth-shell">
+    <section class="auth-intro">
+      <div class="wordmark large"><svg class="icon"><use href="icons.svg#helm"/></svg> HelmLink</div>
+      <h1>Your devices, your server, zero trust in the middle.</h1>
+      <p class="desc">End-to-end encrypted remote screen, mouse, keyboard, clipboard, and file transfer over WebRTC with locally locked Ed25519 root pinning and local host policy enforcement.</p>
+      <ul class="pill-list">
+        <li>DTLS/SRTP + Ed25519 Signed Handshakes</li>
+        <li>Locally Locked Root Key Pinning</li>
+        <li>Local OS-Vault Host Controls</li>
+        <li>100% Self-Hosted &bull; Zero Trackers</li>
+      </ul>
+      <p class="desc server-line">Server: <code id="server-url"></code></p>
+    </section>
+
+    <section class="card auth-card">
+      <div id="step-credentials">
+        <h2 id="form-title">Sign in</h2>
+        <p id="form-sub" class="desc">Sign in to reach your encrypted devices.</p>
+        <p id="auth-error" class="error-box" hidden></p>
+        <form id="auth-form">
+          <label class="field" id="name-field" hidden>
+            Name
+            <input name="name" maxlength="60" autocomplete="name" placeholder="Alex">
+          </label>
+          <label class="field">
+            Email
+            <input name="email" type="email" required autocomplete="email" placeholder="you@example.com">
+          </label>
+          <label class="field">
+            Password
+            <input name="password" type="password" required autocomplete="current-password" minlength="10">
+            <span id="pw-hint" class="hint" hidden>At least 10 characters, unique passphrase.</span>
+          </label>
+          <button id="auth-submit" class="primary full" type="submit">Sign in</button>
+        </form>
+        <p id="auth-switch" class="desc switch-line">Need an account? <button id="to-signup" class="link" type="button">Create one</button></p>
+      </div>
+
+      <div id="step-totp" hidden>
+        <h2>Two-step verification</h2>
+        <p class="desc">Enter the 6-digit code from your authenticator app or a recovery code.</p>
+        <p id="totp-error" class="error-box" hidden></p>
+        <form id="totp-form">
+          <label class="field">
+            Verification code
+            <input name="totp" inputmode="numeric" autocomplete="one-time-code" required placeholder="123456">
+          </label>
+          <div class="row">
+            <button id="totp-back" class="quiet" type="button">Back</button>
+            <button class="primary" type="submit">Verify</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
