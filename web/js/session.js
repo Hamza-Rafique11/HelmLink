@@ -271,6 +271,10 @@ export class ControllerSession extends Base {
 
     const pc = this.makePc();
     pc.ontrack = (e) => {
+      if (e.receiver) {
+        if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0;
+        if ('jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 0;
+      }
       const stream = e.streams[0] || new MediaStream([e.track]);
       this.stream = stream;
       this.emit('stream', stream);
@@ -476,7 +480,9 @@ export class HostSession extends Base {
   async start() {
     this.listenSignals();
     const pc = this.makePc();
-    this.sender = pc.addTrack(this.stream.getVideoTracks()[0], this.stream);
+    const vTrack = this.stream.getVideoTracks()[0];
+    if (vTrack && 'contentHint' in vTrack) vTrack.contentHint = 'motion';
+    this.sender = pc.addTrack(vTrack, this.stream);
     this.#preferCodecs();
     for (const label of ['ctl', 'input', 'file']) {
       const dc = pc.createDataChannel(label, { ordered: true });
@@ -512,14 +518,14 @@ export class HostSession extends Base {
     this.offerSdp = sdp;
     const sig = await this.identity.sign(handshakeMessage(this.sessionId, 'offer', sdp));
     this.signal.send({ type: 'signal', sessionId: this.sessionId, data: { sdp: { type: 'offer', sdp }, sig } });
-    this.setQuality({ maxBitrate: 6_000_000, maxFps: 30 });
+    this.setQuality({ maxBitrate: 5_000_000, maxFps: 60 });
   }
 
   #preferCodecs() {
     const tr = this.pc.getTransceivers().find((t) => t.sender === this.sender);
     const caps = RTCRtpSender.getCapabilities?.('video');
     if (!tr?.setCodecPreferences || !caps) return;
-    const order = ['video/VP9', 'video/H264', 'video/VP8', 'video/AV1'];
+    const order = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'];
     const sorted = [...caps.codecs].sort((a, b) => {
       const ia = order.indexOf(a.mimeType);
       const ib = order.indexOf(b.mimeType);
@@ -553,7 +559,11 @@ export class HostSession extends Base {
     if (!params.encodings?.length) params.encodings = [{}];
     if (maxBitrate) params.encodings[0].maxBitrate = maxBitrate;
     if (maxFps) params.encodings[0].maxFramerate = maxFps;
-    params.degradationPreference = 'maintain-resolution';
+    params.degradationPreference = 'maintain-framerate';
+    const vTrack = this.stream?.getVideoTracks?.()[0];
+    if (vTrack && 'contentHint' in vTrack && maxBitrate) {
+      vTrack.contentHint = maxBitrate >= 8_000_000 ? 'detail' : 'motion';
+    }
     try {
       await this.sender.setParameters(params);
     } catch {

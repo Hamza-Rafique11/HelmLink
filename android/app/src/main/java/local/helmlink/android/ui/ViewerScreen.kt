@@ -3,13 +3,17 @@ package local.helmlink.android.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +37,9 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,14 +57,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import local.helmlink.android.core.ControllerSession
@@ -78,6 +88,7 @@ import org.json.JSONObject
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import java.io.File
+import kotlin.math.hypot
 
 @Composable
 fun ViewerScreen(
@@ -97,6 +108,17 @@ fun ViewerScreen(
     var cursorY by remember { mutableFloatStateOf(0.5f) }
     var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
     var activeModal by remember { mutableStateOf<String?>(null) }
+    var qualityPreset by remember { mutableStateOf("balanced") }
+    var confirmPowerAction by remember { mutableStateOf<String?>(null) }
+
+    // Pinch-to-zoom state applied natively to SurfaceViewRenderer
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var panY by remember { mutableFloatStateOf(0f) }
+    var lastTapUpMs by remember { mutableLongStateOf(0L) }
+
+    // Live WebRTC latency & FPS stats
+    var liveStats by remember { mutableStateOf<ControllerSession.SessionStats?>(null) }
 
     val videoTrack by (session?.videoTrack?.collectAsState() ?: remember { mutableStateOf(null) })
     val linkCode by (session?.linkCode?.collectAsState() ?: remember { mutableStateOf(null) })
@@ -118,6 +140,14 @@ fun ViewerScreen(
         }
     }
 
+    LaunchedEffect(ready, session) {
+        val s = session ?: return@LaunchedEffect
+        while (ready && !s.closed) {
+            liveStats = s.readStats()
+            delay(2_000L)
+        }
+    }
+
     LaunchedEffect(endedReason) {
         val r = endedReason
         if (r != null && errorText == null) {
@@ -130,6 +160,12 @@ fun ViewerScreen(
         onDispose {
             session?.end("ended")
         }
+    }
+
+    fun clampPan(px: Float, py: Float, scale: Float): Pair<Float, Float> {
+        val maxX = ((scale - 1f) * stageSize.width) / 2f
+        val maxY = ((scale - 1f) * stageSize.height) / 2f
+        return px.coerceIn(-maxX, maxX) to py.coerceIn(-maxY, maxY)
     }
 
     Column(modifier = Modifier.fillMaxSize().background(Color(0xFF05080C))) {
@@ -150,7 +186,13 @@ fun ViewerScreen(
                     if (linkCode != null) {
                         Icon(Icons.Default.VerifiedUser, null, tint = HlOk, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("E2EE verified • $linkCode", color = HlOk, fontSize = 11.sp)
+                        val statsSuffix = liveStats?.let { st ->
+                            buildString {
+                                if (st.rttMs != null) append(" • ${st.rttMs} ms")
+                                if (st.fps != null) append(" • ${st.fps} fps")
+                            }
+                        }.orEmpty()
+                        Text("E2EE • $linkCode$statsSuffix", color = HlOk, fontSize = 11.sp)
                     } else {
                         Text(liveStatus, color = HlMuted, fontSize = 11.sp)
                     }
@@ -161,7 +203,7 @@ fun ViewerScreen(
             }
         }
 
-        // Video stage + native touch/trackpad surface
+        // Video stage + Unified Trackpad v2 gesture engine (60 Hz throttle, pinch-zoom, 2-finger scroll, double-tap drag)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -169,54 +211,148 @@ fun ViewerScreen(
                 .onSizeChanged { stageSize = it }
                 .pointerInput(ready, trackpadMode, stageSize) {
                     if (!ready) return@pointerInput
-                    detectTapGestures(
-                        onTap = { offset ->
-                            val s = session ?: return@detectTapGestures
-                            val isTouchHost = target.caps.input == "touch"
-                            if (isTouchHost) {
-                                val nx = (offset.x / stageSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val ny = (offset.y / stageSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                s.sendInput(JSONObject().put("t", "tap").put("x", nx).put("y", ny))
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val downTime = System.currentTimeMillis()
+                        val startPos = firstDown.position
+                        var lastSinglePos = firstDown.position
+                        var maxPointers = 1
+                        var totalMove = 0f
+                        var isDragging = false
+                        var lastMoveSendMs = 0L
+                        var lastPinchDist = 0f
+                        var lastMid: Offset? = null
+                        val isTouchHost = target.caps.input == "touch"
+                        val isDesktopHost = target.caps.input == "desktop"
+                        val s = session ?: return@awaitEachGesture
+
+                        // Double-tap + hold starts left-button drag on desktop hosts
+                        if (isDesktopHost && trackpadMode && downTime - lastTapUpMs < 260L) {
+                            isDragging = true
+                            s.sendInput(JSONObject().put("t", "md").put("b", 0))
+                        }
+
+                        var releasedAll = false
+                        while (!releasedAll) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                releasedAll = true
+                                break
+                            }
+                            if (pressed.size > maxPointers) maxPointers = pressed.size
+
+                            if (pressed.size >= 2) {
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val mid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+                                val dist = hypot(p1.x - p0.x, p1.y - p0.y)
+
+                                if (lastPinchDist > 10f && dist > 10f) {
+                                    val ratio = dist / lastPinchDist
+                                    if (ratio < 0.96f || ratio > 1.04f) {
+                                        val nextZoom = (zoomScale * ratio).coerceIn(1f, 3f)
+                                        zoomScale = nextZoom
+                                        val (cx, cy) = clampPan(panX, panY, nextZoom)
+                                        panX = cx
+                                        panY = cy
+                                    }
+                                }
+                                lastMid?.let { prev ->
+                                    val dx = mid.x - prev.x
+                                    val dy = mid.y - prev.y
+                                    totalMove += hypot(dx, dy)
+                                    if (zoomScale > 1.05f) {
+                                        val (cx, cy) = clampPan(panX + dx, panY + dy, zoomScale)
+                                        panX = cx
+                                        panY = cy
+                                    } else if (isDesktopHost) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastMoveSendMs >= 16L) {
+                                            s.sendInput(JSONObject().put("t", "wh").put("dx", -dx * 2.2).put("dy", -dy * 2.2))
+                                            lastMoveSendMs = now
+                                        }
+                                    }
+                                }
+                                lastPinchDist = dist
+                                lastMid = mid
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else {
+                                lastPinchDist = 0f
+                                lastMid = null
+                                val cur = pressed[0]
+                                val delta = cur.position - lastSinglePos
+                                lastSinglePos = cur.position
+                                val dLen = hypot(delta.x, delta.y)
+                                totalMove += dLen
+
+                                if (isDesktopHost && cur.positionChanged()) {
+                                    val w = stageSize.width.coerceAtLeast(1).toFloat()
+                                    val h = stageSize.height.coerceAtLeast(1).toFloat()
+                                    if (trackpadMode) {
+                                        val gain = 1.35f + (dLen / 18f).coerceAtMost(2.2f)
+                                        cursorX = (cursorX + (delta.x * gain) / w).coerceIn(0f, 1f)
+                                        cursorY = (cursorY + (delta.y * gain) / h).coerceIn(0f, 1f)
+                                    } else {
+                                        cursorX = (cur.position.x / w).coerceIn(0f, 1f)
+                                        cursorY = (cur.position.y / h).coerceIn(0f, 1f)
+                                    }
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastMoveSendMs >= 16L) {
+                                        s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
+                                        lastMoveSendMs = now
+                                    }
+                                    cur.consume()
+                                }
+                            }
+                        }
+
+                        val elapsed = System.currentTimeMillis() - downTime
+                        val w = stageSize.width.coerceAtLeast(1).toFloat()
+                        val h = stageSize.height.coerceAtLeast(1).toFloat()
+
+                        if (isDragging) {
+                            s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
+                            s.sendInput(JSONObject().put("t", "mu").put("b", 0))
+                            lastTapUpMs = 0L
+                        } else if (isTouchHost) {
+                            val sx = (startPos.x / w).coerceIn(0f, 1f)
+                            val sy = (startPos.y / h).coerceIn(0f, 1f)
+                            val ex = (lastSinglePos.x / w).coerceIn(0f, 1f)
+                            val ey = (lastSinglePos.y / h).coerceIn(0f, 1f)
+                            if (totalMove < 18f) {
+                                val kind = if (elapsed > 500L) "long" else "tap"
+                                s.sendInput(JSONObject().put("t", kind).put("x", sx).put("y", sy))
+                            } else {
+                                s.sendInput(
+                                    JSONObject()
+                                        .put("t", "swipe")
+                                        .put("x1", sx).put("y1", sy)
+                                        .put("x2", ex).put("y2", ey)
+                                        .put("ms", elapsed.coerceIn(60L, 1500L))
+                                )
+                            }
+                        } else if (isDesktopHost) {
+                            if (totalMove < 16f && elapsed < 500L) {
+                                val btn = if (maxPointers >= 2) 2 else 0
                                 if (!trackpadMode) {
-                                    cursorX = (offset.x / stageSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    cursorY = (offset.y / stageSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    cursorX = (startPos.x / w).coerceIn(0f, 1f)
+                                    cursorY = (startPos.y / h).coerceIn(0f, 1f)
                                 }
                                 s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
-                                s.sendInput(JSONObject().put("t", "md").put("b", 0))
-                                s.sendInput(JSONObject().put("t", "mu").put("b", 0))
-                            }
-                        },
-                        onLongPress = { offset ->
-                            val s = session ?: return@detectTapGestures
-                            val isTouchHost = target.caps.input == "touch"
-                            val nx = (offset.x / stageSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            val ny = (offset.y / stageSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            if (isTouchHost) {
-                                s.sendInput(JSONObject().put("t", "long").put("x", nx).put("y", ny))
-                            } else {
-                                if (!trackpadMode) { cursorX = nx; cursorY = ny }
+                                s.sendInput(JSONObject().put("t", "md").put("b", btn))
+                                s.sendInput(JSONObject().put("t", "mu").put("b", btn))
+                                lastTapUpMs = if (btn == 0) System.currentTimeMillis() else 0L
+                            } else if (totalMove < 16f && elapsed >= 500L && maxPointers == 1) {
                                 s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
                                 s.sendInput(JSONObject().put("t", "md").put("b", 2))
                                 s.sendInput(JSONObject().put("t", "mu").put("b", 2))
-                            }
-                        }
-                    )
-                }
-                .pointerInput(ready, trackpadMode, stageSize) {
-                    if (!ready) return@pointerInput
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val s = session ?: return@detectDragGestures
-                        if (target.caps.input == "desktop") {
-                            if (trackpadMode) {
-                                cursorX = (cursorX + (dragAmount.x * 1.6f) / stageSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                cursorY = (cursorY + (dragAmount.y * 1.6f) / stageSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                lastTapUpMs = 0L
                             } else {
-                                cursorX = (change.position.x / stageSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                cursorY = (change.position.y / stageSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                // Flush final cursor position immediately on gesture end
+                                s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
+                                lastTapUpMs = 0L
                             }
-                            s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
                         }
                     }
                 },
@@ -239,12 +375,51 @@ fun ViewerScreen(
                             videoTrack?.addSink(view)
                             boundTrack = videoTrack
                         }
+                        view.scaleX = zoomScale
+                        view.scaleY = zoomScale
+                        view.translationX = panX
+                        view.translationY = panY
                     },
                     onRelease = { view ->
                         boundTrack?.removeSink(view)
                         view.release()
                     }
                 )
+            }
+
+            // Floating quick-action pill for desktop hosts (right-click, scroll, reset zoom)
+            if (ready && target.caps.input == "desktop") {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .background(HlSurface.copy(alpha = 0.82f), RoundedCornerShape(14.dp))
+                        .border(1.dp, HlBorder, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    TextButton(
+                        onClick = {
+                            session?.let { s ->
+                                s.sendInput(JSONObject().put("t", "mm").put("x", cursorX).put("y", cursorY))
+                                s.sendInput(JSONObject().put("t", "md").put("b", 2))
+                                s.sendInput(JSONObject().put("t", "mu").put("b", 2))
+                            }
+                        }
+                    ) { Text("R-Clk", fontSize = 11.sp, color = HlAccent) }
+                    TextButton(
+                        onClick = { session?.sendInput(JSONObject().put("t", "wh").put("dx", 0).put("dy", -120)) }
+                    ) { Text("▲", fontSize = 12.sp, color = HlInk) }
+                    TextButton(
+                        onClick = { session?.sendInput(JSONObject().put("t", "wh").put("dx", 0).put("dy", 120)) }
+                    ) { Text("▼", fontSize = 12.sp, color = HlInk) }
+                    if (zoomScale > 1.05f) {
+                        TextButton(onClick = { zoomScale = 1f; panX = 0f; panY = 0f }) {
+                            Text("1x", fontSize = 11.sp, color = HlOk)
+                        }
+                    }
+                }
             }
 
             if (!ready) {
@@ -280,7 +455,7 @@ fun ViewerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(HlSurface)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 if (target.caps.input == "desktop") {
@@ -314,12 +489,57 @@ fun ViewerScreen(
                         Icon(Icons.Default.Apps, "Apps", tint = HlInk)
                     }
                 }
+                IconButton(onClick = { activeModal = "quality" }) {
+                    Icon(Icons.Default.Speed, "Quality", tint = HlInk)
+                }
             }
         }
     }
 
     // ---------- Native Tool Modals ----------
     val s = session
+    if (activeModal == "quality" && s != null) {
+        fun selectPreset(key: String, label: String, bitrate: Int, fps: Int) {
+            qualityPreset = key
+            scope.launch {
+                try {
+                    s.callRpc("quality.set", JSONObject().put("maxBitrate", bitrate).put("maxFps", fps))
+                    Toast.makeText(context, "Quality: $label", Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {}
+            }
+            activeModal = null
+        }
+        AlertDialog(
+            onDismissRequest = { activeModal = null },
+            containerColor = HlSurface,
+            title = { Text("Stream Quality & FPS", color = HlInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    liveStats?.let { st ->
+                        Text(
+                            "Live: ${st.rttMs ?: "–"} ms • ${st.fps ?: "–"} fps • ${st.kbps?.let { "${it / 1000.0} Mbps" } ?: "–"} • ${if (st.relay) "relay" else "direct"}",
+                            color = HlOk,
+                            fontSize = 12.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { selectPreset("sharp", "Sharp (60 fps)", 8_000_000, 60) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (qualityPreset == "sharp") "● Sharp (8 Mbps / 60 fps)" else "Sharp (8 Mbps / 60 fps)") }
+                    OutlinedButton(
+                        onClick = { selectPreset("balanced", "Balanced (30 fps)", 4_000_000, 30) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (qualityPreset == "balanced") "● Balanced (4 Mbps / 30 fps)" else "Balanced (4 Mbps / 30 fps)") }
+                    OutlinedButton(
+                        onClick = { selectPreset("saver", "Data Saver (15 fps)", 1_000_000, 15) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (qualityPreset == "saver") "● Data Saver (1 Mbps / 15 fps)" else "Data Saver (1 Mbps / 15 fps)") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { activeModal = null }) { Text("Close") } }
+        )
+    }
+
     if (activeModal == "type" && s != null) {
         var text by remember { mutableStateOf("") }
         AlertDialog(
@@ -374,7 +594,7 @@ fun ViewerScreen(
         AlertDialog(
             onDismissRequest = { activeModal = null },
             containerColor = HlSurface,
-            title = { Text("Special Keys", color = HlInk) },
+            title = { Text("Special Keys & Power", color = HlInk) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -392,9 +612,54 @@ fun ViewerScreen(
                             activeModal = null
                         }, modifier = Modifier.weight(1f)) { Text("Lock PC") }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { confirmPowerAction = "sleep" }, modifier = Modifier.weight(1f)) {
+                            Text("Sleep PC")
+                        }
+                        OutlinedButton(onClick = { confirmPowerAction = "restart" }, modifier = Modifier.weight(1f)) {
+                            Text("Restart PC", color = HlDanger)
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { activeModal = null }) { Text("Close") } }
+        )
+    }
+
+    confirmPowerAction?.let { action ->
+        val label = if (action == "sleep") "Sleep" else "Restart"
+        AlertDialog(
+            onDismissRequest = { confirmPowerAction = null },
+            containerColor = HlSurface,
+            title = { Text("$label ${target.name}?", color = HlInk) },
+            text = {
+                Text(
+                    if (action == "sleep") "Your PC will enter sleep mode and disconnect this session."
+                    else "Your PC will restart in 2 seconds. Any unsaved work on it may be lost.",
+                    color = HlMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmPowerAction = null
+                        activeModal = null
+                        scope.launch {
+                            try {
+                                s?.callRpc("power.$action")
+                                Toast.makeText(context, "$label command sent", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(context, e.message ?: "Failed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (action == "restart") HlDanger else HlAccent,
+                        contentColor = HlAccentInk
+                    )
+                ) { Text(label) }
+            },
+            dismissButton = { TextButton(onClick = { confirmPowerAction = null }) { Text("Cancel") } }
         )
     }
 
@@ -414,7 +679,7 @@ fun ViewerScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     statusMsg?.let { Text(it, color = HlOk, fontSize = 12.sp) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = {
                                 scope.launch {
@@ -426,6 +691,21 @@ fun ViewerScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
                         ) { Text("Send") }
+                        if (target.caps.input == "desktop") {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        s.callRpc("clip.set", JSONObject().put("text", clipText))
+                                        val mod = if (target.platform == "macos") "MetaLeft" else "ControlLeft"
+                                        s.sendInput(JSONObject().put("t", "kd").put("code", mod).put("key", ""))
+                                        s.sendInput(JSONObject().put("t", "kd").put("code", "KeyV").put("key", "v"))
+                                        s.sendInput(JSONObject().put("t", "ku").put("code", "KeyV").put("key", "v"))
+                                        s.sendInput(JSONObject().put("t", "ku").put("code", mod).put("key", ""))
+                                        activeModal = null
+                                    } catch (e: Exception) { statusMsg = e.message }
+                                }
+                            }) { Text("Paste") }
+                        }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 try {
@@ -474,6 +754,33 @@ fun ViewerScreen(
             }
         }
 
+        val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            val destDir = currentPath ?: return@rememberLauncherForActivityResult
+            scope.launch {
+                try {
+                    val (uName, uSize) = withContext(Dispatchers.IO) { queryUriMeta(context, uri) }
+                    if (uSize < 0L) {
+                        fileMsg = "Could not determine file size"
+                        return@launch
+                    }
+                    fileMsg = "Uploading $uName..."
+                    val savedPath = withContext(Dispatchers.IO) {
+                        val inp = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Cannot read selected file")
+                        s.uploadStream(destDir, uName, uSize, inp) { sent, total ->
+                            val pct = if (total > 0) ((sent * 100L) / total).toInt() else 100
+                            fileMsg = "Uploading $uName ($pct%)"
+                        }
+                    }
+                    fileMsg = "Uploaded: $savedPath"
+                    openDir(destDir)
+                } catch (e: Exception) {
+                    fileMsg = "Upload error: ${e.message}"
+                }
+            }
+        }
+
         LaunchedEffect(Unit) { loadRoots() }
 
         AlertDialog(
@@ -481,11 +788,22 @@ fun ViewerScreen(
             containerColor = HlSurface,
             title = { Text(currentPath?.substringAfterLast('\\')?.ifBlank { currentPath } ?: "Files on ${target.name}", color = HlInk, fontSize = 16.sp) },
             text = {
-                Column(modifier = Modifier.height(340.dp)) {
+                Column(modifier = Modifier.height(360.dp)) {
                     fileMsg?.let { Text(it, color = HlAccent, fontSize = 12.sp) }
-                    if (currentPath != null) {
-                        TextButton(onClick = { parentPath?.let { openDir(it) } ?: loadRoots() }) {
-                            Text("← Up one level")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (currentPath != null) {
+                            TextButton(onClick = { parentPath?.let { openDir(it) } ?: loadRoots() }) {
+                                Text("← Up")
+                            }
+                            OutlinedButton(onClick = { uploadPicker.launch(arrayOf("*/*")) }) {
+                                Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Upload", fontSize = 12.sp)
+                            }
                         }
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -566,4 +884,18 @@ fun ViewerScreen(
             confirmButton = { TextButton(onClick = { activeModal = null }) { Text("Close") } }
         )
     }
+}
+
+private fun queryUriMeta(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "upload-${System.currentTimeMillis()}"
+    var size = -1L
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (c.moveToFirst()) {
+            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nIdx >= 0 && !c.isNull(nIdx)) name = c.getString(nIdx)
+            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+            if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
+        }
+    }
+    return name to size
 }

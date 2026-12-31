@@ -1,4 +1,5 @@
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { openDb } from './db.js';
 import { createApi } from './api.js';
 import { Hub } from './signaling.js';
 import { makeSealer } from './crypto.js';
+import { startDiscovery, getLocalMacAddresses } from './discovery.js';
 
 function isLoopbackIp(ip) {
   const s = String(ip || '');
@@ -64,7 +66,15 @@ export function createServer(cfg = loadConfig()) {
     next();
   });
 
-  app.get('/healthz', (_req, res) => res.json({ ok: true, service: 'helmlink' }));
+  app.get('/healthz', (_req, res) =>
+    res.json({
+      ok: true,
+      service: 'helmlink',
+      version: '2.0.0',
+      name: os.hostname(),
+      macs: getLocalMacAddresses(),
+    }),
+  );
 
   // Local-only QR generator (loopback + rate-limited) so HelmLink Control Center
   // can display a scannable LAN URL for the Android app without exposing a DoS endpoint to the network.
@@ -107,6 +117,7 @@ export function createServer(cfg = loadConfig()) {
 
   const server = http.createServer(app);
   hub.attach(server);
+  const discovery = cfg.discoveryPort > 0 ? startDiscovery({ port: cfg.discoveryPort, serverPort: cfg.port }) : null;
 
   return {
     app,
@@ -119,6 +130,7 @@ export function createServer(cfg = loadConfig()) {
     close: () =>
       new Promise((resolve) => {
         qrLimiter.stop();
+        discovery?.close().catch(() => {});
         hub.close();
         api.close();
         server.close(() => {

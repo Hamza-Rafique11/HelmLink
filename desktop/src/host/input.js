@@ -1,9 +1,15 @@
 import { createRequire } from 'node:module';
-import { screen } from 'electron';
 import { libnutKey } from './keymap.js';
 
 const require = createRequire(import.meta.url);
 let lib = null;
+let electronScreen = null;
+
+function getElectronScreen() {
+  if (electronScreen) return electronScreen;
+  electronScreen = require('electron').screen;
+  return electronScreen;
+}
 
 function libnut() {
   if (lib) return lib;
@@ -27,11 +33,41 @@ export class InputInjector {
     this.heldKeys = new Set();
     this.heldButtons = new Set();
     this.scrollAcc = { x: 0, y: 0 };
+    this.pendingMove = null;
+    this.moveScheduled = false;
   }
 
   handle(ev, display) {
-    this.queue = this.queue.then(() => this.#apply(ev, display)).catch((e) => console.warn('[input]', e.message));
+    if (!ev || typeof ev.t !== 'string') return this.queue;
+    if (ev.t === 'mm') {
+      this.pendingMove = { x: ev.x, y: ev.y, display };
+      if (!this.moveScheduled) {
+        this.moveScheduled = true;
+        this.queue = this.queue
+          .then(() => this.#flushMove())
+          .catch((e) => console.warn('[input]', e.message));
+      }
+      return this.queue;
+    }
+    this.queue = this.queue
+      .then(() => {
+        this.#flushMove();
+        this.#apply(ev, display);
+      })
+      .catch((e) => console.warn('[input]', e.message));
     return this.queue;
+  }
+
+  #flushMove() {
+    const mv = this.pendingMove;
+    if (!mv) {
+      this.moveScheduled = false;
+      return;
+    }
+    this.pendingMove = null;
+    this.moveScheduled = false;
+    const p = this.#toScreen(mv.x, mv.y, mv.display);
+    if (p) libnut().moveMouse(p.x, p.y);
   }
 
   #apply(ev, display) {
@@ -86,7 +122,7 @@ export class InputInjector {
       x: b.x + Math.min(1, Math.max(0, x)) * (b.width - 1),
       y: b.y + Math.min(1, Math.max(0, y)) * (b.height - 1),
     };
-    const p = process.platform === 'win32' ? screen.dipToScreenPoint(dip) : dip;
+    const p = process.platform === 'win32' ? getElectronScreen().dipToScreenPoint(dip) : dip;
     return { x: Math.round(p.x), y: Math.round(p.y) };
   }
 

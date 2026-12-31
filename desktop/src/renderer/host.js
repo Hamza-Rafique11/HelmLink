@@ -6,10 +6,20 @@ const N = window.helmlinkNative;
 const H = N.host;
 
 async function captureScreen(display) {
-  return navigator.mediaDevices.getDisplayMedia({
+  let maxW = display.w || 1920;
+  let maxH = display.h || 1080;
+  if (maxW > 1920 || maxH > 1080) {
+    const scale = Math.min(1920 / maxW, 1080 / maxH);
+    maxW = Math.round(maxW * scale);
+    maxH = Math.round(maxH * scale);
+  }
+  const stream = await navigator.mediaDevices.getDisplayMedia({
     audio: false,
-    video: { width: { max: display.w }, height: { max: display.h }, frameRate: { ideal: 30, max: 60 } },
+    video: { width: { max: maxW }, height: { max: maxH }, frameRate: { ideal: 60, max: 60 } },
   });
+  const track = stream.getVideoTracks()[0];
+  if (track && 'contentHint' in track) track.contentHint = 'motion';
+  return stream;
 }
 
 async function run() {

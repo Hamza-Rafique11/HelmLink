@@ -182,4 +182,23 @@ class SecurityTest {
         assertTrue(code.matches(Regex("^\\d{3} \\d{3}$")))
         assertEquals(code, DeviceIdentity.linkCode(offer, answer))
     }
+
+    @Test
+    fun wakeOnLanMagicPacketIsValidAndRejectsBadMac() {
+        val packet = LanDiscovery.buildWolMagicPacket("aa:bb:cc:11:22:33")
+        assertEquals(102, packet.size)
+        for (i in 0 until 6) assertEquals(0xFF.toByte(), packet[i])
+        val expected = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0x11, 0x22, 0x33)
+        for (r in 0 until 16) {
+            for (b in 0 until 6) {
+                assertEquals(expected[b], packet[6 + r * 6 + b])
+            }
+        }
+        try {
+            LanDiscovery.buildWolMagicPacket("not-a-mac")
+            fail("Expected IllegalArgumentException for invalid MAC")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
 }

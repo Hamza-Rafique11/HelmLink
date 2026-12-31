@@ -576,9 +576,19 @@ ipcMain.handle('host:rpc', async (e, method, p = {}) => {
     case 'screen.list':
       return screen.getAllDisplays().map(displayInfo);
     case 'power.lock':
-      if (process.platform === 'win32') spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { detached: true });
-      else if (process.platform === 'darwin') spawn('pmset', ['displaysleepnow'], { detached: true });
-      else spawn('loginctl', ['lock-session'], { detached: true });
+      if (process.platform === 'win32') spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { detached: true, stdio: 'ignore' });
+      else if (process.platform === 'darwin') spawn('pmset', ['displaysleepnow'], { detached: true, stdio: 'ignore' });
+      else spawn('loginctl', ['lock-session'], { detached: true, stdio: 'ignore' });
+      return {};
+    case 'power.sleep':
+      if (process.platform === 'win32') spawn('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], { detached: true, stdio: 'ignore' });
+      else if (process.platform === 'darwin') spawn('pmset', ['sleepnow'], { detached: true, stdio: 'ignore' });
+      else spawn('systemctl', ['suspend'], { detached: true, stdio: 'ignore' });
+      return {};
+    case 'power.restart':
+      if (process.platform === 'win32') spawn('shutdown', ['/r', '/t', '2'], { detached: true, stdio: 'ignore' });
+      else if (process.platform === 'darwin') spawn('osascript', ['-e', 'tell app "System Events" to restart'], { detached: true, stdio: 'ignore' });
+      else spawn('systemctl', ['reboot'], { detached: true, stdio: 'ignore' });
       return {};
     default:
       throw new Error(`Unsupported method: ${method}`);

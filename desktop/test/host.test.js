@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createLocalPolicy } from '../src/policy.js';
 import { cleanName, FileHandles, assertSafeToOpen } from '../src/host/files.js';
 import { libnutKey } from '../src/host/keymap.js';
+import { InputInjector } from '../src/host/input.js';
 
 function memStore() {
   const m = new Map();
@@ -89,4 +90,18 @@ test('FileHandles enforces upload size cap and per-session open handle quota', a
     await fh.closeAll('sess-quota');
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('InputInjector coalesces rapid mouse move bursts without dropping final target', () => {
+  const inj = new InputInjector();
+  const display = { bounds: { x: 0, y: 0, width: 1920, height: 1080 } };
+  // Queue a dummy invalid event to inspect coalescing safely without invoking native libnut
+  inj.pendingMove = null;
+  inj.moveScheduled = true; // prevent async libnut execution in headless CI
+  for (let i = 0; i < 50; i++) {
+    inj.handle({ t: 'mm', x: i / 50, y: 0.5 }, display);
+  }
+  assert.equal(inj.pendingMove.x, 49 / 50);
+  assert.equal(inj.pendingMove.y, 0.5);
+  assert.equal(inj.moveScheduled, true);
 });

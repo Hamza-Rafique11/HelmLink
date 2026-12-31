@@ -1,7 +1,17 @@
 package local.helmlink.android.ui
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.PowerManager
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +28,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -30,6 +43,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,6 +51,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,26 +60,35 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import local.helmlink.android.core.Device
 import local.helmlink.android.core.DeviceIdentity
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesScreen(
     state: AppState,
     onRequestShare: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var approveTarget by remember { mutableStateOf<Device?>(null) }
 
     val me = state.me
+    val btConnected by state.bluetooth.connected.collectAsState()
+    val btPeerName by state.bluetooth.peerName.collectAsState()
 
     Scaffold(
         containerColor = HlBg,
@@ -90,7 +115,17 @@ fun DevicesScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { scope.launch { state.refreshRoster(); state.refreshAccessibility() } }) {
+                    IconButton(onClick = { state.showBluetooth = true }) {
+                        Icon(
+                            Icons.Default.Bluetooth,
+                            contentDescription = "Bluetooth companion",
+                            tint = if (btConnected) HlOk else HlInk
+                        )
+                    }
+                    IconButton(onClick = { state.runPingCheck(); state.showDiagnostics = true }) {
+                        Icon(Icons.Default.HealthAndSafety, contentDescription = "Diagnostics", tint = HlInk)
+                    }
+                    IconButton(onClick = { scope.launch { state.refreshRoster(); state.refreshAccessibility(); state.runPingCheck() } }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = HlInk)
                     }
                     IconButton(onClick = { state.showSettings = true }) {
@@ -113,11 +148,7 @@ fun DevicesScreen(
                     fontSize = 18.sp
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    state.serverUrl,
-                    color = HlMuted,
-                    fontSize = 12.sp
-                )
+                Text(state.serverUrl, color = HlMuted, fontSize = 12.sp)
                 state.statusBanner?.let { err ->
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -132,10 +163,15 @@ fun DevicesScreen(
                     )
                 }
                 Spacer(Modifier.height(18.dp))
-                Button(
-                    onClick = { state.retryConnect() },
-                    colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
-                ) { Text("Retry connection", fontWeight = FontWeight.Bold) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { state.retryConnect() },
+                        colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
+                    ) { Text("Retry", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(onClick = { state.scanLan(autoSwitchIfOffline = true) }) {
+                        Text("Find PC")
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = { scope.launch { state.signOut() } }) {
                     Text("Sign out & change server URL")
@@ -356,12 +392,20 @@ fun DevicesScreen(
                         }
                     }
                     if (!isMe && dev.caps.host) {
-                        Button(
-                            enabled = dev.online && dev.allowControl,
-                            onClick = { state.activeTarget = dev },
-                            colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
-                        ) {
-                            Text("Connect", fontWeight = FontWeight.Bold)
+                        if (!dev.online && dev.platform in setOf("windows", "linux", "macos") && state.wolMacs.isNotEmpty()) {
+                            OutlinedButton(onClick = { state.wakeSavedPc() }) {
+                                Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Wake", fontSize = 12.sp)
+                            }
+                        } else {
+                            Button(
+                                enabled = dev.online && dev.allowControl,
+                                onClick = { state.activeTarget = dev },
+                                colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
+                            ) {
+                                Text("Connect", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -369,6 +413,222 @@ fun DevicesScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    // Diagnostics & Permissions dialog
+    if (state.showDiagnostics) {
+        val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryIgnored = pm.isIgnoringBatteryOptimizations(context.packageName)
+        LaunchedEffect(Unit) { state.runPingCheck() }
+
+        AlertDialog(
+            onDismissRequest = { state.showDiagnostics = false },
+            containerColor = HlSurface,
+            title = { Text("Connection Health & Permissions", color = HlInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val ping = state.lastPing
+                    Text(
+                        when {
+                            ping == null -> "Server ping: checking..."
+                            ping.ok -> "Server reachable: ${ping.latencyMs} ms (${ping.hostName ?: "PC"})"
+                            else -> "Server unreachable: ${ping.error} (check Wi-Fi & Firewall TCP 8080 / UDP 48080)"
+                        },
+                        color = if (ping?.ok == true) HlOk else HlWarn,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "Camera (QR scan): ${if (hasCamera) "Granted" else "Not granted"}",
+                        color = if (hasCamera) HlOk else HlMuted,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "Remote Touch (Accessibility): ${if (state.accessibilityEnabled) "Enabled" else "Off"}",
+                        color = if (state.accessibilityEnabled) HlOk else HlMuted,
+                        fontSize = 13.sp
+                    )
+                    if (!state.accessibilityEnabled) {
+                        OutlinedButton(onClick = onOpenAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open Accessibility Settings", fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        "Background battery exemption: ${if (batteryIgnored) "Enabled" else "Restricted"}",
+                        color = if (batteryIgnored) HlOk else HlMuted,
+                        fontSize = 13.sp
+                    )
+                    if (!batteryIgnored) {
+                        OutlinedButton(onClick = onRequestBatteryOptimization, modifier = Modifier.fillMaxWidth()) {
+                            Text("Allow Unrestricted Background", fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        "Saved Wake-on-LAN MACs: ${state.wolMacs.size}",
+                        color = HlMuted,
+                        fontSize = 12.sp
+                    )
+                    OutlinedButton(
+                        onClick = { state.scanLan(autoSwitchIfOffline = true) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (state.discovering) "Scanning Wi-Fi..." else "Auto-Find PC on Wi-Fi", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { state.showDiagnostics = false }) { Text("Done") } }
+        )
+    }
+
+    // Bluetooth Companion dialog (discovery + fallback mouse/keyboard/clipboard when Wi-Fi is offline)
+    if (state.showBluetooth) {
+        val hasBtPerm = state.bluetooth.hasPermission(context)
+        val paired = remember(hasBtPerm, state.showBluetooth) {
+            if (hasBtPerm) state.bluetooth.pairedDevices(context) else emptyList()
+        }
+        var btStatus by remember { mutableStateOf<String?>(null) }
+        var btText by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { state.showBluetooth = false },
+            containerColor = HlSurface,
+            title = {
+                Text(
+                    if (btConnected) "Bluetooth: ${btPeerName ?: "Connected"}" else "Bluetooth Companion",
+                    color = HlInk
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!hasBtPerm) {
+                        Text("Grant Bluetooth permission to connect to your paired Windows PC.", color = HlMuted, fontSize = 13.sp)
+                        Button(onClick = onRequestBluetoothPermission) { Text("Allow Bluetooth") }
+                    } else if (!btConnected) {
+                        Text(
+                            "Select your paired PC to auto-sync its Wi-Fi URL or use fallback trackpad/keyboard control:",
+                            color = HlMuted,
+                            fontSize = 12.sp
+                        )
+                        if (paired.isEmpty()) {
+                            Text("No paired Bluetooth devices found. Pair your PC in Android Bluetooth settings first.", color = HlWarn, fontSize = 12.sp)
+                        } else {
+                            for ((name, mac) in paired) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(HlSurface2, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val token = state.api.deviceToken
+                                            if (token == null) {
+                                                btStatus = "Sign in first to authenticate over Bluetooth."
+                                                return@clickable
+                                            }
+                                            btStatus = "Connecting to $name..."
+                                            scope.launch {
+                                                try {
+                                                    val hello = state.bluetooth.connect(context, mac, token)
+                                                    val discoveredUrl = hello.optString("url")
+                                                    if (discoveredUrl.startsWith("http")) {
+                                                        state.updateServerUrl(discoveredUrl)
+                                                        state.retryConnect()
+                                                    }
+                                                    val macArr = hello.optJSONArray("macs")
+                                                    if (macArr != null) {
+                                                        val list = (0 until macArr.length()).map { macArr.getString(it) }
+                                                        state.saveMacs(list)
+                                                    }
+                                                    btStatus = "Connected!"
+                                                } catch (e: Exception) {
+                                                    btStatus = e.message ?: "Bluetooth connection failed"
+                                                }
+                                            }
+                                        }
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(name, color = HlInk, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("Connect", color = HlAccent, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        btStatus?.let { Text(it, color = HlWarn, fontSize = 12.sp) }
+                    } else {
+                        Text("Bluetooth Trackpad (tap=click, drag=move, long=right-click):", color = HlMuted, fontSize = 11.sp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .background(HlBg, RoundedCornerShape(10.dp))
+                                .border(1.dp, HlAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            scope.launch {
+                                                state.bluetooth.send(JSONObject().put("t", "md").put("b", 0))
+                                                state.bluetooth.send(JSONObject().put("t", "mu").put("b", 0))
+                                            }
+                                        },
+                                        onLongPress = {
+                                            scope.launch {
+                                                state.bluetooth.send(JSONObject().put("t", "md").put("b", 2))
+                                                state.bluetooth.send(JSONObject().put("t", "mu").put("b", 2))
+                                            }
+                                        }
+                                    )
+                                }
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        scope.launch {
+                                            state.bluetooth.send(
+                                                JSONObject().put("t", "mm").put("dx", drag.x * 1.8).put("dy", drag.y * 1.8)
+                                            )
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Touchpad Area", color = HlMuted, fontSize = 12.sp)
+                        }
+                        OutlinedTextField(
+                            value = btText,
+                            onValueChange = { btText = it },
+                            label = { Text("Type / Clipboard text") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    if (btText.isNotEmpty()) {
+                                        state.bluetooth.send(JSONObject().put("t", "text").put("s", btText))
+                                        btText = ""
+                                    }
+                                }
+                            }) { Text("Type") }
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    if (btText.isNotEmpty()) {
+                                        state.bluetooth.send(JSONObject().put("t", "clip.set").put("text", btText))
+                                        Toast.makeText(context, "Sent to PC clipboard", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val got = state.bluetooth.requestClipboard().orEmpty()
+                                        btText = got
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("HelmLink", got))
+                                        Toast.makeText(context, "Fetched PC clipboard", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }) { Text("Clip") }
+                            OutlinedButton(onClick = { state.bluetooth.disconnect() }) {
+                                Text("Disconnect", color = HlDanger)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { state.showBluetooth = false }) { Text("Close") } }
+        )
     }
 
     // 8-digit pairing code approval modal

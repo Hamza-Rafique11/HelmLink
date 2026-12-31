@@ -14,6 +14,7 @@ export function loadConfig(env = process.env) {
     env: env.NODE_ENV || 'development',
     port: Number(env.PORT ?? 8080),
     host: env.HOST || '0.0.0.0',
+    discoveryPort: Number(env.DISCOVERY_PORT ?? (env.NODE_ENV === 'test' ? 0 : 48080)),
     dbPath: env.DB_PATH || path.join(here, '..', 'data', 'helmlink.db'),
     webDir: env.WEB_DIR || path.join(here, '..', '..', 'web'),
     jwtSecret: env.JWT_SECRET || '',

@@ -2,6 +2,7 @@ package local.helmlink.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.WifiFind
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -25,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +57,8 @@ fun AuthScreen(
     var needsTotp by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) { state.scanLan() }
 
     Column(
         modifier = Modifier
@@ -89,13 +94,48 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onScanQr,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Scan QR Code from PC Control Center")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { state.scanLan() },
+                    enabled = !state.discovering,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.WifiFind, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state.discovering) "Scanning..." else "Find PC")
+                }
+                OutlinedButton(
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Scan QR")
+                }
+            }
+            if (state.discoveredHosts.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text("Found on Wi-Fi (tap to use):", color = HlOk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                for (host in state.discoveredHosts) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .background(HlSurface2, RoundedCornerShape(10.dp))
+                            .border(1.dp, HlOk.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable { state.updateServerUrl(host.url) }
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(host.name, color = HlInk, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(host.url, color = HlAccent, fontSize = 12.sp)
+                        }
+                        Text("Use", color = HlOk, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
             }
         }
 

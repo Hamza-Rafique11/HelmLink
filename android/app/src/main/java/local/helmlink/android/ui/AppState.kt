@@ -18,12 +18,16 @@ import kotlinx.coroutines.withTimeout
 import local.helmlink.android.core.ApiClient
 import local.helmlink.android.core.ApiException
 import local.helmlink.android.core.AuthMode
+import local.helmlink.android.core.BluetoothController
 import local.helmlink.android.core.Caps
 import local.helmlink.android.core.Device
 import local.helmlink.android.core.DeviceIdentity
+import local.helmlink.android.core.DiscoveredHost
 import local.helmlink.android.core.HostPolicy
 import local.helmlink.android.core.HostSession
+import local.helmlink.android.core.LanDiscovery
 import local.helmlink.android.core.LocalPolicy
+import local.helmlink.android.core.PingResult
 import local.helmlink.android.core.Roster
 import local.helmlink.android.core.SecureVault
 import local.helmlink.android.core.SecurityEvent
@@ -77,12 +81,80 @@ class AppState(private val context: Context) {
     var incomingPrompt by mutableStateOf<IncomingPrompt?>(null)
     var activeHostCount by mutableStateOf(0)
     var events by mutableStateOf<List<SecurityEvent>>(emptyList())
+    var discoveredHosts by mutableStateOf<List<DiscoveredHost>>(emptyList())
+    var discovering by mutableStateOf(false)
+    var lastPing by mutableStateOf<PingResult?>(null)
+    var wolMacs by mutableStateOf<Set<String>>(loadSavedMacs())
+    var showDiagnostics by mutableStateOf(false)
+    var showBluetooth by mutableStateOf(false)
+
+    val bluetooth = BluetoothController()
 
     private var sharedCapture: SharedScreenCapture? = null
     private val hostSessions = ConcurrentHashMap<String, HostSession>()
     private var signalCollectJob: Job? = null
     private var stateCollectJob: Job? = null
     private var booted = false
+    private var lastAutoScanAt = 0L
+
+    private fun loadSavedMacs(): Set<String> {
+        val raw = vault.get(KEY_WOL_MACS) ?: return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun saveMacs(macs: Collection<String>) {
+        if (macs.isEmpty()) return
+        val merged = (wolMacs + macs.map { it.trim().lowercase() }.filter { it.isNotEmpty() }).toSet()
+        wolMacs = merged
+        val arr = JSONArray()
+        merged.forEach { arr.put(it) }
+        vault.put(KEY_WOL_MACS, arr.toString())
+    }
+
+    fun scanLan(autoSwitchIfOffline: Boolean = false) {
+        if (discovering) return
+        discovering = true
+        scope.launch {
+            try {
+                val hosts = LanDiscovery.discover()
+                discoveredHosts = hosts
+                hosts.forEach { saveMacs(it.macs) }
+                if (autoSwitchIfOffline && hosts.size == 1 && hosts[0].url != api.serverUrl) {
+                    val found = hosts[0]
+                    updateServerUrl(found.url)
+                    statusBanner = "Auto-discovered ${found.name} at ${found.url} — reconnecting..."
+                    if (api.isSignedIn && api.deviceToken != null) connectSignal()
+                }
+            } finally {
+                discovering = false
+            }
+        }
+    }
+
+    fun runPingCheck() {
+        scope.launch {
+            val res = LanDiscovery.pingHealth(api.serverUrl, api.http)
+            lastPing = res
+            if (res.ok && res.macs.isNotEmpty()) saveMacs(res.macs)
+        }
+    }
+
+    fun wakeSavedPc() {
+        val macs = wolMacs
+        if (macs.isEmpty()) {
+            statusBanner = "No PC MAC address saved yet. Connect once on Wi-Fi first so Wake-on-LAN can learn it."
+            return
+        }
+        scope.launch {
+            val count = LanDiscovery.sendWakeOnLan(macs)
+            statusBanner = if (count > 0) "Wake-on-LAN packet sent to your PC." else "Could not send Wake-on-LAN packet."
+        }
+    }
 
     fun ensureBooted() {
         accessibilityEnabled = RemoteInputService.instance != null
@@ -204,6 +276,12 @@ class AppState(private val context: Context) {
                     statusBanner = "This phone was removed from the account. Local trust pins were preserved."
                 } else if (st == "unauthorized") {
                     statusBanner = "Device token rejected by server. Sign out and sign back in if removed."
+                } else if (st == "offline") {
+                    val now = System.currentTimeMillis()
+                    if (now - lastAutoScanAt > 30_000L) {
+                        lastAutoScanAt = now
+                        scanLan(autoSwitchIfOffline = true)
+                    }
                 }
             }
         }
@@ -221,6 +299,7 @@ class AppState(private val context: Context) {
                 roster = Roster.fromJson(msg)
                 me = msg.optJSONObject("device")?.let { Device.fromJson(it) } ?: me
                 syncLocalPolicyMirror()
+                runPingCheck()
             }
             "presence" -> {
                 val id = msg.optString("deviceId")
@@ -396,6 +475,7 @@ class AppState(private val context: Context) {
             mode = mode,
             sharedVideoTrack = capture.videoTrack,
             handler = PhoneHostBridge(context, me?.name ?: "Android", mode == "control"),
+            onQualityChange = { fps -> sharedCapture?.setCaptureFps(fps) },
             onEnded = {
                 hostSessions.remove(sid)
                 scope.launch { activeHostCount = hostSessions.size }
@@ -455,5 +535,9 @@ class AppState(private val context: Context) {
         if (!totp.isNullOrBlank()) body.put("totp", totp)
         api.call("DELETE", "/me", body, AuthMode.USER)
         signOut()
+    }
+
+    companion object {
+        private const val KEY_WOL_MACS = "hl.wol_macs"
     }
 }

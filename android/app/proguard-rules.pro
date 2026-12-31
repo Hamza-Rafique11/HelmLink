@@ -1,4 +1,22 @@
-# Keep BouncyCastle Ed25519 and WebRTC JNI bindings intact
+# Keep WebRTC JNI bindings intact
 -keep class org.webrtc.** { *; }
--keep class org.bouncycastle.crypto.params.Ed25519** { *; }
--keep class org.bouncycastle.crypto.signers.Ed25519** { *; }
+-dontwarn org.webrtc.**
+
+# Keep BouncyCastle Ed25519 cryptography classes intact
+-keep class org.bouncycastle.** { *; }
+-dontwarn org.bouncycastle.**
+
+# Keep ZXing QR scanner activities and decoding classes intact
+-keep class com.journeyapps.barcodescanner.** { *; }
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
+
+# Keep OkHttp / Okio internal platform helpers clean under R8
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.naming.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.jspecify.**

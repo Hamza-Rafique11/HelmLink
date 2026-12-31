@@ -28,6 +28,7 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
@@ -40,6 +41,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -118,6 +120,8 @@ class SharedScreenCapture(
     private val surfaceHelper: SurfaceTextureHelper
     private val videoSource: VideoSource
     private val capturer: ScreenCapturerAndroid
+    private val capW: Int
+    private val capH: Int
     val videoTrack: VideoTrack
 
     @Volatile
@@ -125,8 +129,8 @@ class SharedScreenCapture(
 
     init {
         WebRtcRuntime.ensureInitialized(context)
-        val capW = (screenWidth / 2).coerceIn(540, 1080)
-        val capH = (screenHeight / 2).coerceIn(960, 1920)
+        capW = (screenWidth / 2).coerceIn(540, 1080)
+        capH = (screenHeight / 2).coerceIn(960, 1920)
         surfaceHelper = SurfaceTextureHelper.create("HelmLinkCapture", WebRtcRuntime.eglBase.eglBaseContext)
         videoSource = WebRtcRuntime.factory.createVideoSource(true)
         capturer = ScreenCapturerAndroid(projectionData, object : MediaProjection.Callback() {
@@ -135,9 +139,16 @@ class SharedScreenCapture(
             }
         })
         capturer.initialize(surfaceHelper, context.applicationContext, videoSource.capturerObserver)
-        capturer.startCapture(capW, capH, 24)
+        capturer.startCapture(capW, capH, 30)
         videoTrack = WebRtcRuntime.factory.createVideoTrack("helmlink-screen", videoSource)
         videoTrack.setEnabled(true)
+    }
+
+    fun setCaptureFps(fps: Int) {
+        if (disposed) return
+        try {
+            capturer.changeCaptureFormat(capW, capH, fps.coerceIn(10, 60))
+        } catch (_: Exception) {}
     }
 
     @Synchronized
@@ -583,6 +594,114 @@ class ControllerSession(
         }
     }
 
+    private var lastBytesReceived: Long = -1L
+    private var lastStatsMs: Long = -1L
+
+    data class SessionStats(val rttMs: Int?, val fps: Int?, val kbps: Int?, val relay: Boolean)
+
+    suspend fun readStats(): SessionStats? {
+        val peer = pc ?: return null
+        val def = CompletableDeferred<SessionStats?>()
+        peer.getStats { report ->
+            try {
+                var rttMs: Int? = null
+                var fps: Int? = null
+                var kbps: Int? = null
+                var relay = false
+                var selectedPairId: String? = null
+                for (s in report.statsMap.values) {
+                    if (s.type == "transport") {
+                        selectedPairId = s.members["selectedCandidatePairId"] as? String
+                    }
+                }
+                for (s in report.statsMap.values) {
+                    if (s.type == "candidate-pair") {
+                        val state = s.members["state"] as? String
+                        val nominated = s.members["nominated"] as? Boolean ?: false
+                        if (s.id == selectedPairId || (selectedPairId == null && nominated && state == "succeeded")) {
+                            val rtt = (s.members["currentRoundTripTime"] as? Number)?.toDouble()
+                            if (rtt != null) rttMs = (rtt * 1000.0).toInt()
+                            val localId = s.members["localCandidateId"] as? String
+                            val remoteId = s.members["remoteCandidateId"] as? String
+                            val lt = localId?.let { report.statsMap[it]?.members?.get("candidateType") as? String }
+                            val rt = remoteId?.let { report.statsMap[it]?.members?.get("candidateType") as? String }
+                            relay = lt == "relay" || rt == "relay"
+                        }
+                    }
+                    if (s.type == "inbound-rtp" && s.members["kind"] == "video") {
+                        fps = (s.members["framesPerSecond"] as? Number)?.toInt()
+                        val bytes = (s.members["bytesReceived"] as? Number)?.toLong()
+                        val now = System.currentTimeMillis()
+                        if (bytes != null) {
+                            if (lastBytesReceived >= 0L && lastStatsMs > 0L && now > lastStatsMs) {
+                                val dtSec = (now - lastStatsMs) / 1000.0
+                                kbps = (((bytes - lastBytesReceived) * 8.0) / dtSec / 1000.0).toInt()
+                            }
+                            lastBytesReceived = bytes
+                            lastStatsMs = now
+                        }
+                    }
+                }
+                def.complete(SessionStats(rttMs, fps, kbps, relay))
+            } catch (_: Exception) {
+                def.complete(null)
+            }
+        }
+        return try {
+            withTimeout(2_000L) { def.await() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Streams a local InputStream straight over the file DataChannel without loading the whole file into RAM.
+     */
+    suspend fun uploadStream(
+        dir: String?,
+        name: String,
+        size: Long,
+        inputStream: InputStream,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): String {
+        if (size < 0L || size > SafePaths.MAX_TRANSFER_BYTES) {
+            throw SessionException("File exceeds ${SafePaths.MAX_TRANSFER_BYTES / (1024 * 1024)} MB limit", "too_large")
+        }
+        val res = callRpc(
+            "fs.upload",
+            JSONObject().put("dir", dir ?: JSONObject.NULL).put("name", SafePaths.sanitizeFileName(name)).put("size", size)
+        ) as? JSONObject ?: throw SessionException("Invalid upload response", "remote")
+        val xid = res.getInt("xid")
+        val savedDef = CompletableDeferred<String>()
+        val sub = scope.launch {
+            events.collect { (ev, payload) ->
+                if (payload?.optInt("xid") != xid) return@collect
+                if (ev == "fx.saved") savedDef.complete(payload.optString("path"))
+                if (ev == "fx.error") savedDef.completeExceptionally(SessionException(payload.optString("e", "Upload failed"), "remote"))
+            }
+        }
+        try {
+            val dc = channels["file"] ?: throw SessionException("File channel closed", "closed")
+            val buf = ByteArray(FILE_CHUNK)
+            var sent = 0L
+            BufferedInputStream(inputStream, 32 * 1024).use { inp ->
+                while (sent < size) {
+                    if (dc.state() != DataChannel.State.OPEN) throw SessionException("Connection closed during upload", "closed")
+                    val toRead = min(FILE_CHUNK.toLong(), size - sent).toInt()
+                    val n = inp.read(buf, 0, toRead)
+                    if (n <= 0) throw SessionException("File ended early", "short_read")
+                    while (dc.bufferedAmount() > HIGH_WATER) delay(8)
+                    dc.send(DataChannel.Buffer(frameChunk(xid, buf, 0, n), true))
+                    sent += n
+                    onProgress(sent, size)
+                }
+            }
+            return withTimeout(120_000L) { savedDef.await() }
+        } finally {
+            sub.cancel()
+        }
+    }
+
     suspend fun uploadFile(dir: String?, name: String, data: ByteArray, onProgress: (Int, Int) -> Unit = { _, _ -> }): String {
         if (data.size.toLong() > SafePaths.MAX_TRANSFER_BYTES) {
             throw SessionException("File exceeds safety limit", "too_large")
@@ -696,11 +815,13 @@ class HostSession(
     val mode: String,
     private val sharedVideoTrack: VideoTrack,
     private val handler: PhoneHostHandler,
+    private val onQualityChange: (Int) -> Unit = {},
     private val onEnded: (String) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pc: PeerConnection? = null
+    private var videoSender: RtpSender? = null
     private val channels = ConcurrentHashMap<String, DataChannel>()
     private val pendingCandidates = mutableListOf<IceCandidate>()
     private val uploads = ConcurrentHashMap<Int, IncomingUpload>()
@@ -757,7 +878,8 @@ class HostSession(
         }) ?: throw SessionException("Could not create WebRTC PeerConnection", "host-error")
         pc = peer
 
-        peer.addTrack(sharedVideoTrack, listOf("helmlink-stream"))
+        videoSender = peer.addTrack(sharedVideoTrack, listOf("helmlink-stream"))
+        applyQuality(4_000_000, 30)
 
         for (label in listOf("ctl", "input", "file")) {
             val dc = peer.createDataChannel(label, DataChannel.Init().apply { ordered = true })
@@ -847,6 +969,20 @@ class HostSession(
         }
     }
 
+    private fun applyQuality(maxBitrate: Int, maxFps: Int) {
+        val sender = videoSender ?: return
+        try {
+            val params = sender.parameters
+            val enc = params.encodings.firstOrNull()
+            if (enc != null) {
+                if (maxBitrate > 0) enc.maxBitrateBps = maxBitrate
+                if (maxFps > 0) enc.maxFramerate = maxFps.coerceIn(10, 60)
+            }
+            sender.parameters = params
+        } catch (_: Exception) {}
+        if (maxFps > 0) onQualityChange(maxFps.coerceIn(10, 60))
+    }
+
     private fun sendCtl(obj: JSONObject) {
         val dc = channels["ctl"] ?: return
         if (dc.state() == DataChannel.State.OPEN) {
@@ -871,7 +1007,12 @@ class HostSession(
                 throw SessionException("This is a view-only session", "view")
             }
             when (method) {
-                "quality.set" -> reply(true, JSONObject())
+                "quality.set" -> {
+                    val br = p.optInt("maxBitrate", 4_000_000)
+                    val fps = p.optInt("maxFps", 30)
+                    applyQuality(br, fps)
+                    reply(true, JSONObject())
+                }
                 "fs.download" -> {
                     val (meta, file) = handler.openRead(p.optString("path"))
                     val xid = nextXid.getAndIncrement()

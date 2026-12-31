@@ -341,6 +341,36 @@ export function openViewer({ root, target, app, onExit }) {
           },
           'Lock computer',
         ),
+        h(
+          'button',
+          {
+            onclick: async () => {
+              if (!confirm(`Put ${target.name} to sleep?`)) return;
+              try {
+                await session.call('power.sleep');
+                toast(`Putting ${target.name} to sleep.`);
+              } catch (e) {
+                toast(e.message, { kind: 'error' });
+              }
+            },
+          },
+          'Sleep computer',
+        ),
+        h(
+          'button',
+          {
+            onclick: async () => {
+              if (!confirm(`Restart ${target.name}? Any unsaved work on it may be lost.`)) return;
+              try {
+                await session.call('power.restart');
+                toast(`Restarting ${target.name}…`);
+              } catch (e) {
+                toast(e.message, { kind: 'error' });
+              }
+            },
+          },
+          'Restart computer',
+        ),
       ),
     );
     return { title: 'Special keys', body };

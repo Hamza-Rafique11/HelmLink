@@ -1,18 +1,21 @@
-# HelmLink
+# HelmLink v2.0
 
-**Hardened, Self-Hosted, End-to-End Encrypted Remote Control** across your Windows PC, standalone Android app, and Web/Mobile PWA — with **zero third-party servers, zero telemetry, and zero subscription limits**.
+**Ultra-low-latency, hardened, self-hosted, end-to-end encrypted remote control** across your Windows PC, standalone Android app, and Web/Mobile PWA — with **zero third-party servers, zero telemetry, and zero subscription limits**.
 
 HelmLink streams your screen, mouse, keyboard, touch gestures, clipboard, files, and installed apps directly peer-to-peer over **WebRTC (DTLS/SRTP)** with every session cryptographically authenticated by **Ed25519 device keys** pinned locally on your devices.
 
 ---
 
-## Features
+## What's New in v2.0
 
-- **Windows Desktop Host + Controller** (`desktop/`): Electron app with multi-monitor switching, hardware input injection, clipboard text/image sync, file browser + drag-and-drop transfer, installed app launcher, remote screen lock, and an always-on-top active-session banner.
-- **One-Point Windows GUI Launcher & Setup Wizard** (`launcher/`, `installer/`): Install with a single Setup Wizard (`HelmLink-Setup-1.0.0-x64.exe`) that bundles Node.js, the server, the web UI, and the desktop app — launch everything from one desktop shortcut with zero terminal commands, plus a built-in **QR** code popup for instant phone pairing.
-- **Standalone Native Android App** (`android/`): 100% native Kotlin + Jetpack Compose + WebRTC + BouncyCastle Ed25519 (no browser or WebView). Works natively over local Wi-Fi HTTP or remote HTTPS with zero Chrome flags, includes offline QR scanner pairing, Android → PC control (trackpad, direct touch, keyboard, special keys, clipboard, files, apps), and optional PC → Android screen sharing (`MediaProjection` + clean `AccessibilityService`).
-- **Web / Mobile PWA Client** (`web/`): Responsive browser client served directly by your self-hosted server.
-- **Self-Hosted Signaling & Auth Server** (`server/`, `deploy/`): Lightweight Node.js + SQLite server with Argon2/scrypt password hashing, TOTP 2FA + recovery codes, rate limiting, strict security headers, and optional Docker + Coturn TURN relay deployment.
+- **Zero-Config Wi-Fi Auto-Discovery (UDP `48080`):** Your phone automatically finds your PC on the LAN — even if your router changes its IP address after a reboot — with QR & manual URL as backups.
+- **Bluetooth RFCOMM Companion Mode:** Built-in Windows Bluetooth listener & Android companion client for URL discovery when UDP is blocked, plus fallback trackpad, keyboard, and clipboard control when Wi-Fi is offline.
+- **Ultra-Low-Latency Tuning (Both Directions):** Hardware-prioritized H.264, `contentHint = 'motion'`, `maintain-framerate` WebRTC encoding, zero-delay playout/jitter buffer hints, `1080p @ 60 fps` desktop capture cap, and `InputInjector` mouse-move coalescing with `60 Hz` Android pointer throttling.
+- **Trackpad v2 (Android → PC):** Pinch-to-zoom (`1x`–`3x`), two-finger scroll, double-tap-and-hold drag, velocity-accelerated pointer movement, and a floating quick-action pill (`R-Clk`, `▲`, `▼`, `1x`).
+- **Full Bi-Directional File Transfer:** Native Android `OpenDocument()` file picker streaming uploads to PC alongside disk-streamed downloads (zero full-file RAM buffering).
+- **Wake-on-LAN & Power Controls:** Learned PC MAC addresses for 1-tap **Wake** from Android, plus **Lock**, **Sleep**, and **Restart** actions (with confirmation dialogs for Sleep/Restart).
+- **Connection Health & Permissions Card:** One-tap Diagnostics screen inside Android showing live `/healthz` ping latency, Wi-Fi auto-discovery, Camera permission, Accessibility status, and background battery exemption.
+- **Signed Release APK + One-Tap GitHub Releases:** Optimized, R8-shrunk, signed Release APK published directly to **Releases** (no ZIP extraction needed).
 
 ---
 
@@ -28,7 +31,7 @@ HelmLink is engineered around zero-trust principles so that even a compromised s
 | **Signed WebRTC DTLS Handshake** | Both peers sign their WebRTC SDP DTLS fingerprints with their Ed25519 identity key and verify the signature against their local trust store before accepting video, input, or file channels, displaying a matching 6-digit E2EE link code. |
 | **Immediate Token Revocation** | JWTs embed `token_version`. Changing your password or disabling 2FA immediately invalidates all prior access and refresh tokens, with an option to revoke all other devices. |
 | **Safe File Transfers & Open Policy** | `fs.open` blocks direct execution of binaries/scripts (`.exe`, `.bat`, `.ps1`, `.msi`, `.sh`, etc.); Android downloads and uploads use `SafePaths` canonical confinement + disk streaming (`256 MB` cap); Desktop enforces `2 GB` upload caps and per-session handle quotas. |
-| **Hardened Transport & Endpoints** | WebSocket authentication uses first-frame JSON auth (URL `?token=` query strings are rejected), `/api/qr` is restricted to loopback (`127.0.0.1` / `::1`) with rate limiting, strict CSP (`script-src 'self'`), and `/test` paths are blocked from static serving. |
+| **Hardened Transport & Endpoints** | WebSocket authentication uses first-frame JSON auth (URL `?token=` query strings are rejected), `/api/qr` is restricted to loopback (`127.0.0.1` / `::1`) with rate limiting, UDP discovery replies are rate-limited per IP, Bluetooth connections verify trusted `Device` tokens locally, strict CSP (`script-src 'self'`), and `/test` paths are blocked from static serving. |
 
 ---
 
@@ -36,42 +39,45 @@ HelmLink is engineered around zero-trust principles so that even a compromised s
 
 ### Step 1: Install HelmLink on Windows (No Commands Needed)
 
-1. Download **`HelmLink-Setup-1.0.0-x64.exe`** from the **[Releases](../../releases)** page (or build it yourself using `installer/build-installer.ps1`).
-2. Double-click the installer, accept the Windows UAC prompt, and follow the wizard (**Next → Accept → Choose Folder → Select Firewall Rule → Install → Finish**).
+1. Download **`HelmLink-Setup-2.0.0-x64.exe`** from **[Releases](../../releases)** (or build it yourself using `installer/build-installer.ps1`).
+2. Double-click the installer, accept the Windows UAC prompt, and follow the wizard (**Next → Accept → Choose Folder → Keep Firewall rules checked → Install → Finish**).
+   - Setup automatically configures Windows Firewall rules for **TCP 8080** (server/WebSocket) and **UDP 48080** (auto-discovery).
 3. Double-click the **HelmLink** icon on your Desktop.
-   - The **HelmLink Control Center** starts your local server automatically on port `8080` and opens the **HelmLink Desktop** app.
-   - The status indicator turns green: **HelmLink is online**.
-4. In the **HelmLink Desktop** window, click **Create account**, enter your name, email, and a strong password (10+ characters).
-   - Your first PC is automatically trusted as your account's root device.
+   - **HelmLink Control Center v2.0** starts your local server, UDP discovery, and Bluetooth companion automatically, then opens **HelmLink Desktop**.
+   - Wait for the green dot: **HelmLink is online**.
+4. In **HelmLink Desktop**, click **Create account**, enter your name, email, and a strong password (10+ characters). Your first PC is trusted as your account's root device.
 
 ### Step 2: Install & Pair the Standalone Android App
 
-1. Download **`HelmLink-1.0.0-android.apk`** from **[Actions](../../actions)** (click the latest **Build HelmLink Android APK** run → **Artifacts → HelmLink-Android-APK**) or from **[Releases](../../releases)**.
-2. Copy the APK to your Android phone and tap it to install (allow *Install unknown apps* if prompted).
+1. Download **`HelmLink-2.0.0-android.apk`** directly from **[Releases](../../releases)** on your phone (no ZIP extraction needed!).
+2. Tap the APK to install it (allow *Install unknown apps* if prompted).
 3. Make sure your phone and PC are on the **same Wi-Fi network**.
-4. On your PC, open **HelmLink Control Center** and click the blue **QR** button next to *Phone on Wi-Fi*.
-5. Open the **HelmLink** app on your Android phone:
-   - Tap **Scan QR Code from PC Control Center** and scan the QR code on your PC screen (your PC's LAN URL fills in automatically).
+4. Open **HelmLink** on your Android phone:
+   - It automatically scans Wi-Fi for your PC — tap your PC card under **Found on Wi-Fi** (or tap **Scan QR** and scan the blue **QR** button in your PC Control Center).
    - Sign in with the **same email and password** you created on your PC.
-6. Your phone will display an **8-digit security code** (e.g., `7767 8124`).
-7. On your PC (inside the HelmLink Desktop app), open the **Devices** tab, click **Review** on the yellow *awaiting approval* banner, confirm the 8-digit code matches your phone, and click **Approve**.
+5. Your phone displays an **8-digit security code** (e.g., `7767 8124`).
+6. On your PC (inside **HelmLink Desktop**), click **Review & approve** on the yellow banner, confirm the 8-digit code matches, and click **Approve**.
 
 ### Step 3: Control Your PC from Your Phone (Android → PC)
 
-1. Once approved, your PC appears under **Your devices** on your phone as **Online**.
-2. Tap **Connect** next to your PC.
-3. Click **Allow** on the approval popup on your PC screen.
-4. Your PC screen appears live inside the Android app with an **E2EE verified** badge:
-   - **Trackpad / Touch mode** (bottom bar): Drag to move the mouse, tap to click, long-press to right-click.
-   - **Keyboard / Special Keys / Clipboard / Files / Apps**: Use the bottom toolbar to type, press `Alt+Tab` / `Start` / `Lock PC`, sync clipboards, browse & download files, or launch installed PC apps.
+1. Tap **Connect** next to your PC (or **Wake** if it's sleeping and Wake-on-LAN is enabled in your PC BIOS/NIC).
+2. Click **Allow** on the approval popup on your PC screen.
+3. Your PC screen streams live inside the Android app with an **E2EE** badge plus live **ms / fps** stats:
+   - **Trackpad / Touch mode:** Drag to move, tap to click, long-press to right-click, double-tap & hold to drag, two fingers to scroll or pinch-zoom.
+   - **Floating Pill (bottom-right):** One-tap `R-Clk`, `▲`, `▼`, and `1x` zoom reset.
+   - **Bottom Toolbar:** Mode toggle, Keyboard, Special Keys & Power (`Lock`, `Sleep`, `Restart`), Clipboard (`Send`, `Paste`, `Fetch`), Files (browse, download & **Upload**), Apps, and **Quality/FPS** (`Sharp 60 fps`, `Balanced 30 fps`, `Data Saver 15 fps`).
 
 ### Step 4: (Optional) Control Your Phone from Your PC (PC → Android)
 
-1. On your Android phone, open the HelmLink app and toggle **Share this phone (PC → Android)** ON, then grant Android's screen-capture permission.
-2. *(Optional for remote taps & typing)* Tap **Enable Remote Touch (Accessibility)** and enable **HelmLink Remote Touch** in Android Accessibility settings.
+1. On your Android phone, toggle **Share this phone (PC → Android)** ON and grant Android's screen-capture permission.
+2. *(Optional for remote taps & typing)* Tap **Enable Remote Touch (Accessibility)** and turn on **HelmLink Remote Touch**.
 3. On your PC, click **Connect** next to your Android phone and tap **Allow** on your phone.
 
-> **Tip (Web/PWA Fallback):** You can also open `http://localhost:8080` on your PC or `http://<YOUR-PC-IP>:8080` in a browser on another computer at any time.
+### Step 5: (Optional) Bluetooth Companion Mode
+
+1. Pair your Android phone and Windows PC once in system Bluetooth settings.
+2. In the HelmLink Android app, tap the **Bluetooth** icon in the top bar and select your PC.
+3. It authenticates with your trusted HelmLink device token, auto-syncs your PC's Wi-Fi URL if UDP broadcast is blocked, and provides a fallback **Touchpad + Keyboard + Clipboard** panel when Wi-Fi is offline.
 
 ---
 
@@ -79,31 +85,26 @@ HelmLink is engineered around zero-trust principles so that even a compromised s
 
 ```text
 helmlink/
-├── server/               # Hardened Node.js + Express + SQLite + WebSocket signaling server
-│   ├── src/              # API, signaling hub, Ed25519/JWT/TOTP crypto, rate limits, TURN helper
+├── server/               # Hardened Node.js + Express + SQLite + WebSocket + UDP discovery server
+│   ├── src/              # API, signaling hub, UDP LAN discovery, Ed25519/JWT/TOTP crypto, TURN helper
 │   └── test/             # Security & live penetration test suites (security.test.js, pentest.test.js)
 ├── web/                  # Responsive Web/Mobile PWA client (also bundled into Desktop)
-│   ├── js/               # Trust store (C-1), WebRTC session, viewer, touch/trackpad input
+│   ├── js/               # Trust store (C-1), low-latency WebRTC session, viewer, touch/trackpad input
 │   └── test/             # Chain-of-trust exploit regression tests (trust.test.mjs)
 ├── desktop/              # Hardened Electron Desktop Host + Controller
-│   ├── src/              # Local DPAPI policy (C-2), IPC handlers, file/app/input hosts
-│   └── test/             # Host security, policy & file transfer quota tests (host.test.js)
+│   ├── src/              # Local DPAPI policy (C-2), IPC handlers, coalesced input/file/app/power hosts
+│   └── test/             # Host security, policy, quota & input coalescing tests (host.test.js)
 ├── android/              # 100% Native Android app (Kotlin + Jetpack Compose + WebRTC + BouncyCastle)
-│   └── app/src/          # Keystore SecureVault, Ed25519, MediaProjection host, Accessibility input, tests
-├── launcher/             # Windows One-Point GUI Launcher (C# WinForms + system tray + QR viewer)
+│   └── app/src/          # Keystore SecureVault, LAN discovery, WoL, Bluetooth RFCOMM, Trackpad v2, tests
+├── launcher/             # Windows One-Point GUI Launcher (WinForms + tray + QR + Bluetooth RFCOMM bridge)
 ├── installer/            # Windows UAC Setup Wizard, Uninstaller & single-EXE build script
 ├── deploy/               # Self-hosted Docker Compose + Caddy HTTPS + Coturn TURN configuration
-└── .github/workflows/    # Automated Android unit tests & APK build workflow
+└── .github/workflows/    # Automated Android unit tests, signed Release APK & GitHub Release publishing
 ```
 
 ---
 
 ## Developer Quick Start (Run from Source)
-
-### Prerequisites
-- **Node.js 22+** (uses built-in `node:sqlite`)
-- **Windows .NET Framework 4.x** (built into Windows, only needed if rebuilding the `.exe` launcher/installer)
-- **JDK 17 + Android SDK** (optional — GitHub Actions automatically builds the Android APK)
 
 ### 1. Start the Server
 ```powershell
@@ -111,7 +112,6 @@ cd server
 npm install
 npm start
 ```
-The server starts on `http://localhost:8080` and serves the Web/PWA UI.
 
 ### 2. Start the Desktop App (Host + Controller)
 ```powershell
@@ -120,18 +120,17 @@ npm install
 npm run dev
 ```
 
-### 3. Build the Windows One-Point Installer (`HelmLink-Setup-1.0.0-x64.exe`)
+### 3. Build the Windows One-Point Installer (`HelmLink-Setup-2.0.0-x64.exe`)
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
-Output: `dist/HelmLink-Setup-1.0.0-x64.exe` (self-contained installer bundling Node.js, server, web UI, Electron desktop app, One-Point Launcher, and Uninstaller).
 
 ### 4. Run All Security & Unit Tests
 ```powershell
-# Run all 19 Server, Web Chain-of-Trust, Penetration & Desktop Host tests
+# All Server, Web Chain-of-Trust, Penetration, Discovery & Desktop Host tests
 node --test web\test\trust.test.mjs desktop\test\host.test.js server\test\security.test.js server\test\pentest.test.js
 
-# Android JVM security tests (requires JDK 17 / Gradle or runs automatically on GitHub Actions)
+# Android JVM security & Wake-on-LAN tests (runs automatically on GitHub Actions)
 cd android
 gradle testDebugUnitTest
 ```
@@ -150,14 +149,6 @@ To access your devices over the internet (outside your home Wi-Fi):
    docker compose up -d --build
    ```
 4. Once your personal account is created, set `ALLOW_SIGNUP=false` in `deploy/.env` and restart the container.
-
----
-
-## Troubleshooting
-
-- **Phone cannot reach PC on Wi-Fi:** Ensure both devices are on the same Wi-Fi network (not Guest isolation) and that Windows Firewall allows inbound **TCP Port 8080** on Private networks (the Windows Setup Wizard configures this automatically).
-- **Devices awaiting approval not appearing:** Click the refresh button in the **Devices** tab and confirm both devices are signed into the exact same account and server URL.
-- **PC cannot tap/type on Android phone:** Enable **HelmLink Remote Touch** under *Android Settings → Accessibility* and toggle **Share this phone** ON in the HelmLink Android app.
 
 ---
 
