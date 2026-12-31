@@ -47,7 +47,6 @@ fun AuthScreen(
 ) {
     val scope = rememberCoroutineScope()
     var isSignUp by remember { mutableStateOf(false) }
-    var serverInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -83,11 +82,8 @@ fun AuthScreen(
             Text("HelmLink Server URL", fontWeight = FontWeight.SemiBold, color = HlInk, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = serverInput,
-                onValueChange = {
-                    serverInput = it
-                    state.updateServerUrl(it)
-                },
+                value = state.serverUrl,
+                onValueChange = { state.updateServerUrl(it) },
                 placeholder = { Text("http://192.168.1.15:8080") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -186,7 +182,7 @@ fun AuthScreen(
                 enabled = !busy,
                 onClick = {
                     error = null
-                    val url = serverInput.trim()
+                    val url = state.serverUrl.trim()
                     if (!url.startsWith("http://") && !url.startsWith("https://")) {
                         error = "Server URL must start with http:// or https://"
                         return@Button
