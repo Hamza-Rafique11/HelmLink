@@ -3,13 +3,16 @@ package local.helmlink.android.ui
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -24,10 +27,19 @@ class MainActivity : ComponentActivity() {
         get() = (application as HelmLinkApplication).appState
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
-        val raw = result.contents?.trim() ?: return@registerForActivityResult
-        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+        val raw = result.contents?.trim()
+        if (raw.isNullOrEmpty()) return@registerForActivityResult
+        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
             appState.updateServerUrl(raw)
+            Toast.makeText(this, "Server URL set: ${appState.serverUrl}", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Invalid QR code (expected http:// or https:// URL)", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private val cameraPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) openQrCapture()
+        else Toast.makeText(this, "Camera permission is required to scan the QR code.", Toast.LENGTH_LONG).show()
     }
 
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -108,10 +120,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchQrScanner() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openQrCapture()
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun openQrCapture() {
         val opts = ScanOptions().apply {
             setPrompt("Scan the QR code from HelmLink Control Center on your PC")
             setBeepEnabled(false)
             setOrientationLocked(false)
+            setBarcodeImageEnabled(false)
         }
         qrLauncher.launch(opts)
     }
