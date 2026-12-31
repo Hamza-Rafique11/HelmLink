@@ -101,8 +101,45 @@ fun DevicesScreen(
         }
     ) { padding ->
         if (me == null) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                Text("Connecting to HelmLink server...", color = HlMuted)
+            Column(
+                modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    if (state.statusBanner == null) "Connecting to HelmLink server..." else "Could not register this phone",
+                    color = if (state.statusBanner == null) HlInk else HlDanger,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    state.serverUrl,
+                    color = HlMuted,
+                    fontSize = 12.sp
+                )
+                state.statusBanner?.let { err ->
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        err,
+                        color = HlDanger,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(HlDanger.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = { state.retryConnect() },
+                    colors = ButtonDefaults.buttonColors(containerColor = HlAccent, contentColor = HlAccentInk)
+                ) { Text("Retry connection", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { scope.launch { state.signOut() } }) {
+                    Text("Sign out & change server URL")
+                }
             }
             return@Scaffold
         }
