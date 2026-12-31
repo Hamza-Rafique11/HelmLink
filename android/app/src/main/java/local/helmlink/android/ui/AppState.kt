@@ -127,28 +127,48 @@ class AppState(private val context: Context) {
     suspend fun signIn(email: String, password: String, totp: String? = null) {
         val u = api.login(email, password, totp)
         user = u
-        signedIn = true
+        statusBanner = null
         ensureDevice()
+        signedIn = true
         connectSignal()
     }
 
     suspend fun signUp(email: String, password: String, name: String?) {
         val u = api.signup(email, password, name)
         user = u
-        signedIn = true
+        statusBanner = null
         ensureDevice()
+        signedIn = true
         connectSignal()
+    }
+
+    fun retryConnect() {
+        statusBanner = null
+        scope.launch {
+            try {
+                ensureDevice()
+                connectSignal()
+            } catch (e: Exception) {
+                statusBanner = e.message ?: "Could not connect to HelmLink server"
+            }
+        }
     }
 
     private suspend fun ensureDevice() {
         val stored = api.currentDevice
-        if (api.deviceToken != null && stored?.publicKey == identity.publicKey) return
-        val modelName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim().take(55)
+        if (api.deviceToken != null && stored?.publicKey == identity.publicKey) {
+            me = stored
+            return
+        }
+        val rawModel = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+            .trim()
+            .replace(Regex("\\s+"), " ")
+            .take(55)
         val res = api.call(
             "POST",
             "/devices",
             JSONObject()
-                .put("name", modelName.ifBlank { "Android Phone" })
+                .put("name", rawModel.ifBlank { "Android Phone" })
                 .put("platform", "android")
                 .put("caps", androidCaps().toJson())
                 .put("publicKey", identity.publicKey)
