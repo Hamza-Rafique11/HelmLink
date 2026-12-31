@@ -103,11 +103,12 @@ class AppState(private val context: Context) {
         }
     }
 
-    fun updateServerUrl(url: String) {
-        val clean = url.trim().trimEnd('/')
-        if (clean.isNotEmpty()) {
-            api.serverUrl = clean
-            serverUrl = clean
+    fun updateServerUrl(url: String, trimSlash: Boolean = true) {
+        val clean = if (trimSlash) url.trim().trimEnd('/') else url
+        serverUrl = clean
+        val saved = clean.trim().trimEnd('/')
+        if (saved.isNotEmpty()) {
+            api.serverUrl = saved
         }
     }
 
