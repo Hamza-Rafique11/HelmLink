@@ -1,5 +1,6 @@
 package local.helmlink.android.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,9 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +37,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mouse
@@ -70,6 +76,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -97,6 +104,7 @@ fun ViewerScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     var session by remember { mutableStateOf<ControllerSession?>(null) }
@@ -104,12 +112,27 @@ fun ViewerScreen(
     var errorText by remember { mutableStateOf<String?>(null) }
     var ready by remember { mutableStateOf(false) }
     var trackpadMode by remember { mutableStateOf(true) }
+    var fullScreen by remember { mutableStateOf(false) }
     var cursorX by remember { mutableFloatStateOf(0.5f) }
     var cursorY by remember { mutableFloatStateOf(0.5f) }
     var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
     var activeModal by remember { mutableStateOf<String?>(null) }
-    var qualityPreset by remember { mutableStateOf("balanced") }
+    var qualityPreset by remember { mutableStateOf("smooth") }
     var confirmPowerAction by remember { mutableStateOf<String?>(null) }
+
+    // True immersive full-screen: hides Android status bar & navigation bar cleanly
+    DisposableEffect(fullScreen) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (fullScreen) controller.hide(WindowInsetsCompat.Type.systemBars())
+            else controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     // Pinch-to-zoom state applied natively to SurfaceViewRenderer
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -169,37 +192,42 @@ fun ViewerScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(Color(0xFF05080C))) {
-        // Top status bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(HlSurface)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { session?.end("ended"); onExit() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = HlInk)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(target.name, color = HlInk, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (linkCode != null) {
-                        Icon(Icons.Default.VerifiedUser, null, tint = HlOk, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(4.dp))
-                        val statsSuffix = liveStats?.let { st ->
-                            buildString {
-                                if (st.rttMs != null) append(" • ${st.rttMs} ms")
-                                if (st.fps != null) append(" • ${st.fps} fps")
-                            }
-                        }.orEmpty()
-                        Text("E2EE • $linkCode$statsSuffix", color = HlOk, fontSize = 11.sp)
-                    } else {
-                        Text(liveStatus, color = HlMuted, fontSize = 11.sp)
+        // Top status bar (hidden in immersive full-screen)
+        if (!fullScreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(HlSurface)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { session?.end("ended"); onExit() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = HlInk)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(target.name, color = HlInk, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (linkCode != null) {
+                            Icon(Icons.Default.VerifiedUser, null, tint = HlOk, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            val statsSuffix = liveStats?.let { st ->
+                                buildString {
+                                    if (st.rttMs != null) append(" • ${st.rttMs} ms")
+                                    if (st.fps != null) append(" • ${st.fps} fps")
+                                }
+                            }.orEmpty()
+                            Text("E2EE • $linkCode$statsSuffix", color = HlOk, fontSize = 11.sp)
+                        } else {
+                            Text(liveStatus, color = HlMuted, fontSize = 11.sp)
+                        }
                     }
                 }
-            }
-            IconButton(onClick = { session?.end("ended"); onExit() }) {
-                Icon(Icons.Default.PowerSettingsNew, contentDescription = "End session", tint = HlDanger)
+                IconButton(onClick = { fullScreen = true }) {
+                    Icon(Icons.Default.Fullscreen, contentDescription = "Full screen", tint = HlAccent)
+                }
+                IconButton(onClick = { session?.end("ended"); onExit() }) {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = "End session", tint = HlDanger)
+                }
             }
         }
 
@@ -387,6 +415,20 @@ fun ViewerScreen(
                 )
             }
 
+            // Floating Exit Full-Screen pill when in immersive mode
+            if (fullScreen) {
+                IconButton(
+                    onClick = { fullScreen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .background(HlSurface.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                        .border(1.dp, HlBorder, RoundedCornerShape(12.dp))
+                ) {
+                    Icon(Icons.Default.FullscreenExit, contentDescription = "Exit full screen", tint = HlAccent)
+                }
+            }
+
             // Floating quick-action pill for desktop hosts (right-click, scroll, reset zoom)
             if (ready && target.caps.input == "desktop") {
                 Column(
@@ -449,8 +491,8 @@ fun ViewerScreen(
             }
         }
 
-        // Bottom native tool bar
-        if (ready) {
+        // Bottom native tool bar (hidden in immersive full-screen)
+        if (ready && !fullScreen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -492,6 +534,9 @@ fun ViewerScreen(
                 IconButton(onClick = { activeModal = "quality" }) {
                     Icon(Icons.Default.Speed, "Quality", tint = HlInk)
                 }
+                IconButton(onClick = { fullScreen = true }) {
+                    Icon(Icons.Default.Fullscreen, "Full screen", tint = HlAccent)
+                }
             }
         }
     }
@@ -499,11 +544,14 @@ fun ViewerScreen(
     // ---------- Native Tool Modals ----------
     val s = session
     if (activeModal == "quality" && s != null) {
-        fun selectPreset(key: String, label: String, bitrate: Int, fps: Int) {
+        fun selectPreset(key: String, label: String, bitrate: Int, fps: Int, scaleDown: Double) {
             qualityPreset = key
             scope.launch {
                 try {
-                    s.callRpc("quality.set", JSONObject().put("maxBitrate", bitrate).put("maxFps", fps))
+                    s.callRpc(
+                        "quality.set",
+                        JSONObject().put("maxBitrate", bitrate).put("maxFps", fps).put("scaleDown", scaleDown)
+                    )
                     Toast.makeText(context, "Quality: $label", Toast.LENGTH_SHORT).show()
                 } catch (_: Exception) {}
             }
@@ -512,7 +560,7 @@ fun ViewerScreen(
         AlertDialog(
             onDismissRequest = { activeModal = null },
             containerColor = HlSurface,
-            title = { Text("Stream Quality & FPS", color = HlInk) },
+            title = { Text("Stream Smoothness & FPS", color = HlInk) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     liveStats?.let { st ->
@@ -523,17 +571,17 @@ fun ViewerScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = { selectPreset("sharp", "Sharp (60 fps)", 8_000_000, 60) },
+                        onClick = { selectPreset("smooth", "Smooth 720p (60 fps)", 3_500_000, 60, 1.5) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (qualityPreset == "sharp") "● Sharp (8 Mbps / 60 fps)" else "Sharp (8 Mbps / 60 fps)") }
+                    ) { Text(if (qualityPreset == "smooth") "● Smooth 720p (3.5 Mbps / 60 fps)" else "Smooth 720p (3.5 Mbps / 60 fps)") }
                     OutlinedButton(
-                        onClick = { selectPreset("balanced", "Balanced (30 fps)", 4_000_000, 30) },
+                        onClick = { selectPreset("sharp", "Sharp 1080p (60 fps)", 8_000_000, 60, 1.0) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (qualityPreset == "balanced") "● Balanced (4 Mbps / 30 fps)" else "Balanced (4 Mbps / 30 fps)") }
+                    ) { Text(if (qualityPreset == "sharp") "● Sharp 1080p (8 Mbps / 60 fps)" else "Sharp 1080p (8 Mbps / 60 fps)") }
                     OutlinedButton(
-                        onClick = { selectPreset("saver", "Data Saver (15 fps)", 1_000_000, 15) },
+                        onClick = { selectPreset("fast", "Fast 480p (60 fps)", 1_200_000, 60, 2.25) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (qualityPreset == "saver") "● Data Saver (1 Mbps / 15 fps)" else "Data Saver (1 Mbps / 15 fps)") }
+                    ) { Text(if (qualityPreset == "fast") "● Fast 480p (1.2 Mbps / 60 fps)" else "Fast 480p (1.2 Mbps / 60 fps)") }
                 }
             },
             confirmButton = { TextButton(onClick = { activeModal = null }) { Text("Close") } }

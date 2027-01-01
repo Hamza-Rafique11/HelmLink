@@ -518,7 +518,8 @@ export class HostSession extends Base {
     this.offerSdp = sdp;
     const sig = await this.identity.sign(handshakeMessage(this.sessionId, 'offer', sdp));
     this.signal.send({ type: 'signal', sessionId: this.sessionId, data: { sdp: { type: 'offer', sdp }, sig } });
-    this.setQuality({ maxBitrate: 5_000_000, maxFps: 60 });
+    // Default to Adaptive Ultra-Smooth 720p @ 60 fps (1.5x downscale from 1080p capture).
+    this.setQuality({ maxBitrate: 3_500_000, maxFps: 60, scaleDown: 1.5 });
   }
 
   #preferCodecs() {
@@ -554,15 +555,18 @@ export class HostSession extends Base {
     }
   }
 
-  async setQuality({ maxBitrate, maxFps }) {
+  async setQuality({ maxBitrate, maxFps, scaleDown }) {
     const params = this.sender.getParameters();
     if (!params.encodings?.length) params.encodings = [{}];
     if (maxBitrate) params.encodings[0].maxBitrate = maxBitrate;
     if (maxFps) params.encodings[0].maxFramerate = maxFps;
+    if (scaleDown != null) params.encodings[0].scaleResolutionDownBy = Math.max(1, Number(scaleDown) || 1);
+    params.encodings[0].networkPriority = 'high';
+    params.encodings[0].priority = 'high';
     params.degradationPreference = 'maintain-framerate';
     const vTrack = this.stream?.getVideoTracks?.()[0];
     if (vTrack && 'contentHint' in vTrack && maxBitrate) {
-      vTrack.contentHint = maxBitrate >= 8_000_000 ? 'detail' : 'motion';
+      vTrack.contentHint = maxBitrate >= 7_000_000 ? 'detail' : 'motion';
     }
     try {
       await this.sender.setParameters(params);

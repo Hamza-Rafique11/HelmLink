@@ -27,7 +27,7 @@ namespace HelmLinkSetup
     internal sealed class SetupWizardForm : Form
     {
         private const string AppName = "HelmLink";
-        private const string AppVersion = "2.0.0";
+        private const string AppVersion = "2.1.0";
         private const string ResourceName = "HelmLink.payload.zip";
 
         private readonly string[] _stepNames =
@@ -698,9 +698,11 @@ namespace HelmLinkSetup
 
                     if (addFirewall)
                     {
-                        LogInstall("Configuring Windows Firewall rules...", 93, "[firewall] Adding inbound rules for TCP 8080, UDP 48080 & HelmLink Desktop WebRTC...");
+                        LogInstall("Configuring Windows Firewall rules...", 93, "[firewall] Adding inbound rules for TCP 8080, UDP 48080, Tailscale (100.64.0.0/10) & Desktop WebRTC...");
                         RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink LAN Server\"");
                         RunHidden("netsh", "advfirewall firewall add rule name=\"HelmLink LAN Server\" dir=in action=allow protocol=TCP localport=8080 profile=private,domain");
+                        RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink Tailscale Server\"");
+                        RunHidden("netsh", "advfirewall firewall add rule name=\"HelmLink Tailscale Server\" dir=in action=allow protocol=TCP localport=8080 remoteip=100.64.0.0/10 profile=any");
                         RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink LAN Discovery\"");
                         RunHidden("netsh", "advfirewall firewall add rule name=\"HelmLink LAN Discovery\" dir=in action=allow protocol=UDP localport=48080 profile=private,domain");
                         string desktopExePath = Path.Combine(dest, "desktop-app", "HelmLink.exe");

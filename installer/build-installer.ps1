@@ -1,6 +1,6 @@
 # Builds:
 #   1. C:\projects\helmlink\HelmLink-Launcher.exe        (One-Point GUI Launcher)
-#   2. C:\projects\helmlink\dist\HelmLink-Setup-2.0.0-x64.exe (FitGirl-style UAC GUI Installer)
+#   2. C:\projects\helmlink\dist\HelmLink-Setup-2.1.0-x64.exe (FitGirl-style UAC GUI Installer)
 
 $ErrorActionPreference = 'Stop'
 $root = 'C:\projects\helmlink'
@@ -73,8 +73,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipMb = [math]::Round((Get-Item $payloadZip).Length / 1MB, 1)
 Write-Host "      Created payload.zip ($zipMb MB)"
 
-Write-Host '[5/5] Compiling FitGirl-style UAC Setup Wizard (HelmLink-Setup-2.0.0-x64.exe)...'
-$setupOut = Join-Path $distDir 'HelmLink-Setup-2.0.0-x64.exe'
+Write-Host '[5/5] Compiling FitGirl-style UAC Setup Wizard (HelmLink-Setup-2.1.0-x64.exe)...'
+$setupOut = Join-Path $distDir 'HelmLink-Setup-2.1.0-x64.exe'
 & $csc /nologo /target:winexe /platform:x64 /optimize+ `
     /win32icon:$icon `
     /win32manifest:$manifest `
@@ -82,7 +82,7 @@ $setupOut = Join-Path $distDir 'HelmLink-Setup-2.0.0-x64.exe'
     /out:$setupOut `
     /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll `
     (Join-Path $root 'installer\HelmLinkSetup.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Failed to compile HelmLink-Setup-2.0.0-x64.exe' }
+if ($LASTEXITCODE -ne 0) { throw 'Failed to compile HelmLink-Setup-2.1.0-x64.exe' }
 
 # Clean temporary stage folder & zip (already embedded in Setup exe)
 Remove-Item -Recurse -Force $stageDir

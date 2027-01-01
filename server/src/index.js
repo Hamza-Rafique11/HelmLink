@@ -11,7 +11,7 @@ import { openDb } from './db.js';
 import { createApi } from './api.js';
 import { Hub } from './signaling.js';
 import { makeSealer } from './crypto.js';
-import { startDiscovery, getLocalMacAddresses } from './discovery.js';
+import { startDiscovery, getLocalMacAddresses, getTailscaleIp } from './discovery.js';
 
 function isLoopbackIp(ip) {
   const s = String(ip || '');
@@ -66,15 +66,18 @@ export function createServer(cfg = loadConfig()) {
     next();
   });
 
-  app.get('/healthz', (_req, res) =>
+  app.get('/healthz', (_req, res) => {
+    const tsIp = getTailscaleIp();
     res.json({
       ok: true,
       service: 'helmlink',
-      version: '2.0.0',
+      version: '2.1.0',
       name: os.hostname(),
       macs: getLocalMacAddresses(),
-    }),
-  );
+      tailscaleIp: tsIp,
+      tailscaleUrl: tsIp ? `http://${tsIp}:${cfg.port}` : null,
+    });
+  });
 
   // Local-only QR generator (loopback + rate-limited) so HelmLink Control Center
   // can display a scannable LAN URL for the Android app without exposing a DoS endpoint to the network.

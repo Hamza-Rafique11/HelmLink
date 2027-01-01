@@ -1,8 +1,18 @@
-# HelmLink v2.0
+# HelmLink v2.1
 
-**Ultra-low-latency, hardened, self-hosted, end-to-end encrypted remote control** across your Windows PC, standalone Android app, and Web/Mobile PWA — with **zero third-party servers, zero telemetry, and zero subscription limits**.
+**Ultra-low-latency, hardened, self-hosted, end-to-end encrypted remote control** across your Windows PC, standalone Android app, and Web/Mobile PWA — at home over Wi-Fi **or from university/4G via Tailscale** — with **zero third-party servers, zero telemetry, and zero subscription limits**.
 
 HelmLink streams your screen, mouse, keyboard, touch gestures, clipboard, files, and installed apps directly peer-to-peer over **WebRTC (DTLS/SRTP)** with every session cryptographically authenticated by **Ed25519 device keys** pinned locally on your devices.
+
+---
+
+## What's New in v2.1
+
+- **University → Home Remote Access (Tailscale Mesh VPN):** Windows Control Center & server automatically detect your Tailscale IP (`100.64.0.0/10`) and expose a **Remote (Tailscale)** URL + QR button. Android saves both **Home Wi-Fi** and **Remote (Tailscale)** URLs with automatic failover & a 1-tap switcher!
+- **Remote Power-On from University (Wake-on-LAN + Webhook):** Add an optional smart-plug / router WoL **Wake Webhook URL** inside Android Diagnostics so your **Wake** button turns your home laptop on from anywhere.
+- **Adaptive `720p @ 60 fps` Ultra-Smooth Mode:** Hardware **H.264** SDP prioritization on both Android & Desktop, `scaleResolutionDownBy: 1.5` default (`1080p → 720p @ 60 fps`, `2.25×` faster encode/decode), with 1-tap presets for **Sharp 1080p**, **Smooth 720p**, and **Fast 480p**.
+- **True Full-Screen / Immersive Mode (PC & Mobile):** Android hides both HelmLink bars and system status/navigation bars with a floating Exit button; Desktop Electron uses native `setFullScreen()` (`F11` or toolbar icon).
+- **Rock-Solid Bluetooth SPP Fix:** Switched to standard Windows Serial Port Profile UUID (`00001101-...`), 3-tier RFCOMM fallback, dedicated background reader thread (fixes clipboard hangs), `60 Hz` coalesced drag queue (fixes touchpad stutter), and 1-tap **Reconnect**.
 
 ---
 
@@ -79,6 +89,13 @@ HelmLink is engineered around zero-trust principles so that even a compromised s
 2. In the HelmLink Android app, tap the **Bluetooth** icon in the top bar and select your PC.
 3. It authenticates with your trusted HelmLink device token, auto-syncs your PC's Wi-Fi URL if UDP broadcast is blocked, and provides a fallback **Touchpad + Keyboard + Clipboard** panel when Wi-Fi is offline.
 
+### Step 6: University / Away-from-Home Access (Tailscale + Wake Webhook)
+
+1. Install free **Tailscale** on both your **home laptop** and your **Android phone**, and sign in to the same Tailscale account.
+2. On your laptop, open **HelmLink Control Center** — your green **Remote (Tailscale)** address (`http://100.x.y.z:8080`) appears automatically!
+3. On your phone, HelmLink automatically learns that Tailscale URL on Wi-Fi (or paste it inside **Health, Tailscale & Wake**). When you leave home, Android switches automatically to Tailscale so you can browse files, transfer folders, and control your laptop from university at direct peer-to-peer speed.
+4. **To wake a sleeping/off laptop from university:** leave your laptop in Sleep (recommended) **or** enable *"Restore on AC Power"* in BIOS with a smart plug, and paste your smart-plug/router **Wake Webhook URL** inside **Health, Tailscale & Wake** on Android.
+
 ---
 
 ## Project Structure
@@ -120,7 +137,7 @@ npm install
 npm run dev
 ```
 
-### 3. Build the Windows One-Point Installer (`HelmLink-Setup-2.0.0-x64.exe`)
+### 3. Build the Windows One-Point Installer (`HelmLink-Setup-2.1.0-x64.exe`)
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```

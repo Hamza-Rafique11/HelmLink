@@ -39,7 +39,7 @@ namespace HelmLinkUninstall
 
             var title = new Label
             {
-                Text = "Uninstall HelmLink v2.0.0",
+                Text = "Uninstall HelmLink v2.1.0",
                 Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(56, 189, 248),
                 Location = new Point(22, 18),
@@ -117,6 +117,7 @@ namespace HelmLinkUninstall
                 _progress.Value = 45;
                 Application.DoEvents();
                 RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink LAN Server\"");
+                RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink Tailscale Server\"");
                 RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink LAN Discovery\"");
                 RunHidden("netsh", "advfirewall firewall delete rule name=\"HelmLink Desktop Host\"");
                 try

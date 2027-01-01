@@ -48,7 +48,7 @@ export function openViewer({ root, target, app, onExit }) {
   let closed = false;
   let roots = null;
   let zoom = 1;
-  let quality = 'balanced';
+  let quality = 'smooth';
 
   function setMsg(title, text, { spin = false, actions = [] } = {}) {
     msg.hidden = false;
@@ -238,7 +238,7 @@ export function openViewer({ root, target, app, onExit }) {
     sep();
     if (control && caps.input === 'desktop') add('zoom', 'Zoom', cycleZoom);
     add('gauge', 'Quality', () => openPanel('quality'));
-    if (document.fullscreenEnabled) add('expand', 'Full screen', toggleFullscreen);
+    if (document.fullscreenEnabled || window.helmlinkNative?.toggleFullscreen) add('expand', 'Full screen', toggleFullscreen);
     add('power', 'End session', () => exit(), { cls: 'end' });
 
     for (const box of [toolsTop, toolsBottom]) {
@@ -253,6 +253,10 @@ export function openViewer({ root, target, app, onExit }) {
   }
 
   async function toggleFullscreen() {
+    if (window.helmlinkNative?.toggleFullscreen) {
+      await window.helmlinkNative.toggleFullscreen().catch(() => {});
+      return;
+    }
     if (document.fullscreenElement) {
       await document.exitFullscreen();
       return;
@@ -645,12 +649,12 @@ export function openViewer({ root, target, app, onExit }) {
 
   function qualityPanel() {
     const presets = {
-      sharp: { label: 'Sharp', desc: 'High clarity (10 Mbps / 60 fps). Best on LAN or Wi-Fi.', maxBitrate: 10_000_000, maxFps: 60 },
-      balanced: { label: 'Balanced', desc: 'Smooth everyday use (4 Mbps / 30 fps).', maxBitrate: 4_000_000, maxFps: 30 },
-      saver: { label: 'Data saver', desc: 'Low bandwidth (900 kbps / 15 fps).', maxBitrate: 900_000, maxFps: 15 },
+      smooth: { label: 'Smooth 720p', desc: 'Adaptive ultra-smooth (3.5 Mbps / 60 fps). Best balance for Wi-Fi & Tailscale.', maxBitrate: 3_500_000, maxFps: 60, scaleDown: 1.5 },
+      sharp: { label: 'Sharp 1080p', desc: 'Crisp full HD text (8 Mbps / 60 fps). Best on fast LAN.', maxBitrate: 8_000_000, maxFps: 60, scaleDown: 1.0 },
+      fast: { label: 'Fast 480p', desc: 'Lowest latency & bandwidth (1.2 Mbps / 60 fps). Great for 4G/university.', maxBitrate: 1_200_000, maxFps: 60, scaleDown: 2.25 },
     };
     const seg = h('div.seg', { role: 'group', 'aria-label': 'Quality preset' });
-    const desc = h('p.desc', { style: { marginTop: '10px' } }, presets[quality].desc);
+    const desc = h('p.desc', { style: { marginTop: '10px' } }, (presets[quality] || presets.smooth).desc);
     const draw = () =>
       seg.replaceChildren(
         ...Object.entries(presets).map(([k, p]) =>
@@ -663,7 +667,7 @@ export function openViewer({ root, target, app, onExit }) {
                 draw();
                 desc.textContent = p.desc;
                 try {
-                  await session.call('quality.set', { maxBitrate: p.maxBitrate, maxFps: p.maxFps });
+                  await session.call('quality.set', { maxBitrate: p.maxBitrate, maxFps: p.maxFps, scaleDown: p.scaleDown });
                 } catch (e) {
                   toast(e.message, { kind: 'error' });
                 }
@@ -747,6 +751,11 @@ export function openViewer({ root, target, app, onExit }) {
   }
 
   const onKeyEsc = (e) => {
+    if (e.key === 'F11') {
+      e.preventDefault();
+      toggleFullscreen();
+      return;
+    }
     if (e.key === 'Escape' && panel) closePanel();
   };
   window.addEventListener('keydown', onKeyEsc);

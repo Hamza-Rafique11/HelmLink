@@ -201,4 +201,19 @@ class SecurityTest {
             // expected
         }
     }
+
+    @Test
+    fun preferH264SdpMovesH264PayloadsFirstAndPreservesFallbacks() {
+        val sampleSdp = buildString {
+            append("v=0\r\n")
+            append("m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 100 102\r\n")
+            append("a=rtpmap:96 VP8/90000\r\n")
+            append("a=rtpmap:97 rtx/90000\r\n")
+            append("a=rtpmap:98 VP9/90000\r\n")
+            append("a=rtpmap:100 H264/90000\r\n")
+            append("a=rtpmap:102 H264/90000\r\n")
+        }
+        val out = preferH264Sdp(sampleSdp)
+        assertTrue(out.contains("m=video 9 UDP/TLS/RTP/SAVPF 100 102 96 97 98\r\n"))
+    }
 }

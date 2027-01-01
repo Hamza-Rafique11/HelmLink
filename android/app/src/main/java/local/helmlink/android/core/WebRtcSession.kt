@@ -110,6 +110,36 @@ object WebRtcRuntime {
  * so AppState creates ONE SharedScreenCapture after HostProjectionService is foreground,
  * and attaches its VideoTrack to each verified HostSession.
  */
+/**
+ * Reorders H.264 payload types to the front of the m=video line so both Android
+ * MediaCodec and Windows desktop GPUs prefer hardware-accelerated H.264 while
+ * keeping VP8/VP9/AV1 intact as automatic fallbacks.
+ */
+fun preferH264Sdp(sdp: String): String {
+    val lines = sdp.split("\r\n").toMutableList()
+    val h264Pts = linkedSetOf<String>()
+    val rtpmapRegex = Regex("^a=rtpmap:(\\d+)\\s+H264/", RegexOption.IGNORE_CASE)
+    for (line in lines) {
+        val m = rtpmapRegex.find(line) ?: continue
+        h264Pts.add(m.groupValues[1])
+    }
+    if (h264Pts.isEmpty()) return sdp
+    for (i in lines.indices) {
+        if (!lines[i].startsWith("m=video ")) continue
+        val parts = lines[i].split(" ")
+        if (parts.size <= 3) continue
+        val header = parts.subList(0, 3)
+        val pts = parts.subList(3, parts.size)
+        val preferred = pts.filter { it in h264Pts }
+        val others = pts.filter { it !in h264Pts }
+        if (preferred.isNotEmpty()) {
+            lines[i] = (header + preferred + others).joinToString(" ")
+        }
+        break
+    }
+    return lines.joinToString("\r\n")
+}
+
 class SharedScreenCapture(
     context: Context,
     projectionData: Intent,
@@ -129,8 +159,9 @@ class SharedScreenCapture(
 
     init {
         WebRtcRuntime.ensureInitialized(context)
-        capW = (screenWidth / 2).coerceIn(540, 1080)
-        capH = (screenHeight / 2).coerceIn(960, 1920)
+        // Default 720p-class @ 60 fps capture for ultra-smooth low-latency PC viewing
+        capW = (screenWidth / 2).coerceIn(480, 720)
+        capH = (screenHeight / 2).coerceIn(854, 1280)
         surfaceHelper = SurfaceTextureHelper.create("HelmLinkCapture", WebRtcRuntime.eglBase.eglBaseContext)
         videoSource = WebRtcRuntime.factory.createVideoSource(true)
         capturer = ScreenCapturerAndroid(projectionData, object : MediaProjection.Callback() {
@@ -139,7 +170,7 @@ class SharedScreenCapture(
             }
         })
         capturer.initialize(surfaceHelper, context.applicationContext, videoSource.capturerObserver)
-        capturer.startCapture(capW, capH, 30)
+        capturer.startCapture(capW, capH, 60)
         videoTrack = WebRtcRuntime.factory.createVideoTrack("helmlink-screen", videoSource)
         videoTrack.setEnabled(true)
     }
@@ -425,7 +456,12 @@ class ControllerSession(
                 peer.setRemoteDescriptionSuspend(SessionDescription(SessionDescription.Type.OFFER, offerSdp))
                 flushCandidates()
                 val answer = peer.createAnswerSuspend()
-                peer.setLocalDescriptionSuspend(answer)
+                val preferredAnswer = SessionDescription(answer.type, preferH264Sdp(answer.description))
+                try {
+                    peer.setLocalDescriptionSuspend(preferredAnswer)
+                } catch (_: Exception) {
+                    peer.setLocalDescriptionSuspend(answer)
+                }
                 val localSdp = peer.localDescription.description
                 val mySig = identity.sign(DeviceIdentity.handshakeMessage(sessionId, "answer", localSdp))
                 signal.send(
@@ -879,7 +915,7 @@ class HostSession(
         pc = peer
 
         videoSender = peer.addTrack(sharedVideoTrack, listOf("helmlink-stream"))
-        applyQuality(4_000_000, 30)
+        applyQuality(3_500_000, 60, 1.0)
 
         for (label in listOf("ctl", "input", "file")) {
             val dc = peer.createDataChannel(label, DataChannel.Init().apply { ordered = true })
@@ -910,7 +946,12 @@ class HostSession(
         }
 
         val offer = peer.createOfferSuspend()
-        peer.setLocalDescriptionSuspend(offer)
+        val preferredOffer = SessionDescription(offer.type, preferH264Sdp(offer.description))
+        try {
+            peer.setLocalDescriptionSuspend(preferredOffer)
+        } catch (_: Exception) {
+            peer.setLocalDescriptionSuspend(offer)
+        }
         offerSdp = peer.localDescription.description
         val sig = identity.sign(DeviceIdentity.handshakeMessage(sessionId, "offer", offerSdp))
         signal.send(
@@ -969,7 +1010,7 @@ class HostSession(
         }
     }
 
-    private fun applyQuality(maxBitrate: Int, maxFps: Int) {
+    private fun applyQuality(maxBitrate: Int, maxFps: Int, scaleDown: Double = 1.0) {
         val sender = videoSender ?: return
         try {
             val params = sender.parameters
@@ -977,6 +1018,7 @@ class HostSession(
             if (enc != null) {
                 if (maxBitrate > 0) enc.maxBitrateBps = maxBitrate
                 if (maxFps > 0) enc.maxFramerate = maxFps.coerceIn(10, 60)
+                enc.scaleResolutionDownBy = scaleDown.coerceAtLeast(1.0)
             }
             sender.parameters = params
         } catch (_: Exception) {}
@@ -1008,9 +1050,10 @@ class HostSession(
             }
             when (method) {
                 "quality.set" -> {
-                    val br = p.optInt("maxBitrate", 4_000_000)
-                    val fps = p.optInt("maxFps", 30)
-                    applyQuality(br, fps)
+                    val br = p.optInt("maxBitrate", 3_500_000)
+                    val fps = p.optInt("maxFps", 60)
+                    val sd = p.optDouble("scaleDown", 1.0)
+                    applyQuality(br, fps, if (sd.isNaN()) 1.0 else sd)
                     reply(true, JSONObject())
                 }
                 "fs.download" -> {

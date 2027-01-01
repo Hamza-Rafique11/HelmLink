@@ -20,11 +20,27 @@ export function getLocalMacAddresses() {
   return [...macs];
 }
 
+export function getTailscaleIp() {
+  const ifaces = os.networkInterfaces();
+  for (const [name, list] of Object.entries(ifaces)) {
+    const isTsName = /tailscale/i.test(name);
+    for (const info of list || []) {
+      if (info.internal) continue;
+      if (info.family !== 'IPv4' && info.family !== 4) continue;
+      const ip = String(info.address || '').trim();
+      const parts = ip.split('.').map(Number);
+      const isCgnat = parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+      if (isTsName || isCgnat) return ip;
+    }
+  }
+  return null;
+}
+
 export function startDiscovery({
   port = 48080,
   serverPort = 8080,
   hostName = os.hostname(),
-  version = '2.0.0',
+  version = '2.1.0',
 } = {}) {
   const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   const limiter = createLimiter({ windowMs: 10_000, max: 10 });
@@ -39,6 +55,7 @@ export function startDiscovery({
     if (!text.startsWith(MAGIC)) return;
     if (!limiter.take(rinfo.address)) return;
 
+    const tsIp = getTailscaleIp();
     const payload = Buffer.from(
       JSON.stringify({
         service: 'helmlink',
@@ -46,6 +63,8 @@ export function startDiscovery({
         name: hostName,
         port: serverPort,
         macs: getLocalMacAddresses(),
+        tailscaleIp: tsIp,
+        tailscaleUrl: tsIp ? `http://${tsIp}:${serverPort}` : null,
       }),
       'utf8',
     );

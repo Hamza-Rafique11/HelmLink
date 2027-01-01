@@ -42,4 +42,5 @@ contextBridge.exposeInMainWorld('helmlinkNative', {
     },
   },
   onRoster: (roster) => ipcRenderer.send('roster', roster),
+  toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
 });

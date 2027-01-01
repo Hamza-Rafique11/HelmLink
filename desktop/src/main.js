@@ -698,6 +698,13 @@ ipcMain.handle('identity:reset', () => {
 });
 ipcMain.handle('policy:get', () => policy.get());
 ipcMain.handle('policy:set', (_e, patch) => updateLocalPolicy(patch));
+ipcMain.handle('window:toggle-fullscreen', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return false;
+  const next = !win.isFullScreen();
+  win.setFullScreen(next);
+  return next;
+});
 
 ipcMain.handle('store:get', (_e, k) => (/^hl\./.test(k) ? store.get(k) : null));
 ipcMain.handle('store:set', (_e, k, v) => {

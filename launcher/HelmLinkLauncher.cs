@@ -71,6 +71,7 @@ namespace HelmLinkLauncher
         private Label _subStatusLabel;
         private TextBox _localUrlBox;
         private TextBox _lanUrlBox;
+        private TextBox _tsUrlBox;
         private Button _openDesktopBtn;
         private Button _openWebBtn;
         private Button _restartBtn;
@@ -156,8 +157,8 @@ namespace HelmLinkLauncher
 
         private void BuildUi()
         {
-            Text = "HelmLink v2.0.0 — One-Point Launcher";
-            Size = new Size(560, 410);
+            Text = "HelmLink v2.1.0 — One-Point Launcher";
+            Size = new Size(560, 450);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -182,7 +183,7 @@ namespace HelmLinkLauncher
             };
             var title = new Label
             {
-                Text = "HelmLink Control Center v2.0",
+                Text = "HelmLink Control Center v2.1",
                 Font = new Font("Segoe UI", 14.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(56, 189, 248),
                 AutoSize = true,
@@ -190,8 +191,8 @@ namespace HelmLinkLauncher
             };
             var subtitle = new Label
             {
-                Text = "Low-Latency E2EE Remote Control • Wi-Fi Auto-Discovery & Bluetooth Companion",
-                Font = new Font("Segoe UI", 8.6f),
+                Text = "720p60 Smooth E2EE • Wi-Fi Auto-Discovery • Tailscale Remote • Bluetooth SPP",
+                Font = new Font("Segoe UI", 8.4f),
                 ForeColor = Color.FromArgb(143, 163, 184),
                 AutoSize = true,
                 Location = new Point(21, 42)
@@ -236,7 +237,7 @@ namespace HelmLinkLauncher
             var urlCard = new Panel
             {
                 Location = new Point(20, 166),
-                Size = new Size(504, 100),
+                Size = new Size(504, 138),
                 BackColor = Color.FromArgb(18, 27, 38)
             };
 
@@ -264,7 +265,7 @@ namespace HelmLinkLauncher
             string lanUrl = lanIp != null ? "http://" + lanIp + ":" + _port : "Not connected to LAN";
             var lblLan = new Label
             {
-                Text = "Phone on Wi-Fi:",
+                Text = "Home Wi-Fi:",
                 ForeColor = Color.FromArgb(143, 163, 184),
                 Location = new Point(14, 56),
                 AutoSize = true
@@ -282,17 +283,55 @@ namespace HelmLinkLauncher
             var copyLanBtn = MakeButton("Copy", new Point(344, 51), new Size(64, 27), false);
             copyLanBtn.Click += (s, e) => CopyToClipboard(_lanUrlBox.Text);
             var qrBtn = MakeButton("QR", new Point(414, 51), new Size(74, 27), true);
-            qrBtn.Click += async (s, e) => await ShowQrDialogAsync(_lanUrlBox.Text);
+            qrBtn.Click += async (s, e) => { RefreshLanUrl(); await ShowQrDialogAsync(_lanUrlBox.Text); };
 
-            urlCard.Controls.AddRange(new Control[] { lblLocal, _localUrlBox, copyLocalBtn, lblLan, _lanUrlBox, copyLanBtn, qrBtn });
+            string tsIp = GetTailscaleIp();
+            string tsUrl = tsIp != null ? "http://" + tsIp + ":" + _port : "Install Tailscale for university/4G";
+            var lblTs = new Label
+            {
+                Text = "Remote (Tailscale):",
+                ForeColor = Color.FromArgb(143, 163, 184),
+                Location = new Point(14, 96),
+                AutoSize = true
+            };
+            _tsUrlBox = new TextBox
+            {
+                Text = tsUrl,
+                ReadOnly = true,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(11, 17, 24),
+                ForeColor = tsIp != null ? Color.FromArgb(52, 211, 153) : Color.FromArgb(143, 163, 184),
+                Location = new Point(145, 93),
+                Width = 192
+            };
+            var copyTsBtn = MakeButton("Copy", new Point(344, 91), new Size(64, 27), false);
+            copyTsBtn.Click += (s, e) => { RefreshLanUrl(); if (_tsUrlBox.Text.StartsWith("http")) CopyToClipboard(_tsUrlBox.Text); };
+            var qrTsBtn = MakeButton("QR", new Point(414, 91), new Size(74, 27), false);
+            qrTsBtn.Click += async (s, e) =>
+            {
+                RefreshLanUrl();
+                if (!_tsUrlBox.Text.StartsWith("http"))
+                {
+                    MessageBox.Show("Install & sign into Tailscale on both your PC and phone to get a zero-lag university/4G address (100.x.y.z).", "Tailscale Remote Access", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                await ShowQrDialogAsync(_tsUrlBox.Text);
+            };
 
-            _openDesktopBtn = MakeButton("Open Desktop App", new Point(20, 282), new Size(162, 38), true);
+            urlCard.Controls.AddRange(new Control[]
+            {
+                lblLocal, _localUrlBox, copyLocalBtn,
+                lblLan, _lanUrlBox, copyLanBtn, qrBtn,
+                lblTs, _tsUrlBox, copyTsBtn, qrTsBtn
+            });
+
+            _openDesktopBtn = MakeButton("Open Desktop App", new Point(20, 320), new Size(162, 38), true);
             _openDesktopBtn.Click += (s, e) => LaunchDesktopApp();
 
-            _openWebBtn = MakeButton("Open Web / PWA", new Point(192, 282), new Size(156, 38), false);
+            _openWebBtn = MakeButton("Open Web / PWA", new Point(192, 320), new Size(156, 38), false);
             _openWebBtn.Click += (s, e) => OpenUrl("http://localhost:" + _port);
 
-            _restartBtn = MakeButton("Restart Server", new Point(358, 282), new Size(166, 38), false);
+            _restartBtn = MakeButton("Restart Server", new Point(358, 320), new Size(166, 38), false);
             _restartBtn.Click += async (s, e) =>
             {
                 RefreshLanUrl();
@@ -300,10 +339,10 @@ namespace HelmLinkLauncher
                 await StartAllAsync(launchDesktop: false);
             };
 
-            _toggleLogsBtn = MakeButton("Show Server Logs", new Point(20, 330), new Size(150, 30), false);
+            _toggleLogsBtn = MakeButton("Show Server Logs", new Point(20, 368), new Size(150, 30), false);
             _toggleLogsBtn.Click += (s, e) => ToggleLogs();
 
-            _exitBtn = MakeButton("Stop Server & Quit", new Point(358, 330), new Size(166, 30), false);
+            _exitBtn = MakeButton("Stop Server & Quit", new Point(358, 368), new Size(166, 30), false);
             _exitBtn.ForeColor = Color.FromArgb(254, 202, 202);
             _exitBtn.BackColor = Color.FromArgb(59, 23, 27);
             _exitBtn.FlatAppearance.BorderColor = Color.FromArgb(127, 29, 29);
@@ -315,7 +354,7 @@ namespace HelmLinkLauncher
 
             _logBox = new TextBox
             {
-                Location = new Point(20, 372),
+                Location = new Point(20, 412),
                 Size = new Size(504, 150),
                 Multiline = true,
                 ReadOnly = true,
@@ -389,7 +428,7 @@ namespace HelmLinkLauncher
             _logsVisible = !_logsVisible;
             _logBox.Visible = _logsVisible;
             _toggleLogsBtn.Text = _logsVisible ? "Hide Server Logs" : "Show Server Logs";
-            Size = _logsVisible ? new Size(560, 575) : new Size(560, 410);
+            Size = _logsVisible ? new Size(560, 615) : new Size(560, 450);
         }
 
         private void AppendLog(string line)
@@ -411,6 +450,12 @@ namespace HelmLinkLauncher
         {
             string lanIp = GetLanIp();
             _lanUrlBox.Text = lanIp != null ? "http://" + lanIp + ":" + _port : "Not connected to LAN";
+            string tsIp = GetTailscaleIp();
+            if (_tsUrlBox != null)
+            {
+                _tsUrlBox.Text = tsIp != null ? "http://" + tsIp + ":" + _port : "Install Tailscale for university/4G";
+                _tsUrlBox.ForeColor = tsIp != null ? Color.FromArgb(52, 211, 153) : Color.FromArgb(143, 163, 184);
+            }
         }
 
         private void SetStatus(Color dot, string title, string sub)
@@ -469,9 +514,9 @@ namespace HelmLinkLauncher
         {
             try
             {
-                _btBridge = new BluetoothBridge(_port, AppendLog, () => GetLanIp(), () => GetMacAddresses(), _http);
+                _btBridge = new BluetoothBridge(_port, AppendLog, () => GetLanIp(), () => GetTailscaleIp(), () => GetMacAddresses(), _http);
                 bool ok = _btBridge.Start();
-                if (ok) AppendLog("[bluetooth] RFCOMM companion active (discovery + fallback control)");
+                if (ok) AppendLog("[bluetooth] SPP companion active (discovery + fallback control)");
             }
             catch (Exception ex)
             {
@@ -624,11 +669,9 @@ namespace HelmLinkLauncher
 
         private async Task ShowQrDialogAsync(string targetUrl)
         {
-            RefreshLanUrl();
-            targetUrl = _lanUrlBox.Text;
             if (string.IsNullOrWhiteSpace(targetUrl) || !targetUrl.StartsWith("http"))
             {
-                MessageBox.Show("Connect your PC to Wi-Fi/LAN first so a phone URL is available.", "HelmLink QR", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Connect your PC to Wi-Fi/LAN or Tailscale first so a phone URL is available.", "HelmLink QR", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             try
@@ -685,11 +728,41 @@ namespace HelmLinkLauncher
                     if (ni.OperationalStatus != OperationalStatus.Up) continue;
                     if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                     if (ni.Description.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        ni.Description.IndexOf("Hyper-V", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        ni.Description.IndexOf("Hyper-V", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        ni.Description.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     foreach (var ua in ni.GetIPProperties().UnicastAddresses)
                     {
                         if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
+                        {
+                            byte[] b = ua.Address.GetAddressBytes();
+                            if (b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127) continue;
                             return ua.Address.ToString();
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string GetTailscaleIp()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    bool isTs = ni.Name.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                ni.Description.IndexOf("Tailscale", StringComparison.OrdinalIgnoreCase) >= 0;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
+                        {
+                            byte[] b = ua.Address.GetAddressBytes();
+                            bool isCgnat = b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+                            if (isTs || isCgnat) return ua.Address.ToString();
+                        }
                     }
                 }
             }
@@ -752,7 +825,8 @@ namespace HelmLinkLauncher
     /// </summary>
     internal sealed class BluetoothBridge
     {
-        private static readonly Guid ServiceGuid = new Guid("7c8a4f20-6b3e-4c91-a8d2-5f1e9c0b3a4d");
+        // Standard Serial Port Profile (SPP) UUID — advertised reliably across Windows Bluetooth stacks
+        private static readonly Guid ServiceGuid = new Guid("00001101-0000-1000-8000-00805f9b34fb");
         private const int AF_BTH = 32;
         private const int SOCK_STREAM = 1;
         private const int BTHPROTO_RFCOMM = 3;
@@ -765,6 +839,7 @@ namespace HelmLinkLauncher
         private readonly int _httpPort;
         private readonly Action<string> _log;
         private readonly Func<string> _getLanIp;
+        private readonly Func<string> _getTailscaleIp;
         private readonly Func<string[]> _getMacs;
         private readonly HttpClient _http;
 
@@ -777,11 +852,12 @@ namespace HelmLinkLauncher
         private IntPtr _guidPtr = IntPtr.Zero;
         private IntPtr _namePtr = IntPtr.Zero;
 
-        public BluetoothBridge(int httpPort, Action<string> log, Func<string> getLanIp, Func<string[]> getMacs, HttpClient http)
+        public BluetoothBridge(int httpPort, Action<string> log, Func<string> getLanIp, Func<string> getTailscaleIp, Func<string[]> getMacs, HttpClient http)
         {
             _httpPort = httpPort;
             _log = log;
             _getLanIp = getLanIp;
+            _getTailscaleIp = getTailscaleIp;
             _getMacs = getMacs;
             _http = http;
         }
@@ -916,10 +992,14 @@ namespace HelmLinkLauncher
 
                 string lanIp = _getLanIp();
                 string url = lanIp != null ? "http://" + lanIp + ":" + _httpPort : "";
+                string tsIp = _getTailscaleIp();
+                string tsUrl = tsIp != null ? "http://" + tsIp + ":" + _httpPort : "";
                 string macsJson = "[" + string.Join(",", _getMacs().Select(m => "\"" + EscapeJson(m) + "\"")) + "]";
                 SendLine(sock,
                     "{\"t\":\"bt_hello\",\"name\":\"" + EscapeJson(Environment.MachineName) +
-                    "\",\"url\":\"" + EscapeJson(url) + "\",\"macs\":" + macsJson + "}");
+                    "\",\"url\":\"" + EscapeJson(url) +
+                    "\",\"tailscaleUrl\":\"" + EscapeJson(tsUrl) +
+                    "\",\"macs\":" + macsJson + "}");
                 _log("[bluetooth] Verified device connected");
 
                 while (_running)

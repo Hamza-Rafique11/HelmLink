@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Computer
@@ -89,6 +91,7 @@ fun DevicesScreen(
     val me = state.me
     val btConnected by state.bluetooth.connected.collectAsState()
     val btPeerName by state.bluetooth.peerName.collectAsState()
+    val btLastError by state.bluetooth.lastError.collectAsState()
 
     Scaffold(
         containerColor = HlBg,
@@ -255,6 +258,30 @@ fun DevicesScreen(
                 }
             }
 
+            // 1-tap Home Wi-Fi / Remote (Tailscale) switcher when a remote URL is saved
+            if (state.remoteUrl.isNotBlank() && state.homeUrl.isNotBlank()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val onRemote = state.serverUrl == state.remoteUrl
+                        OutlinedButton(
+                            onClick = { state.switchToUrl(state.homeUrl) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (!onRemote) "● Home Wi-Fi" else "Home Wi-Fi", color = if (!onRemote) HlOk else HlInk, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { state.switchToUrl(state.remoteUrl) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (onRemote) "● Remote (Tailscale)" else "Remote (Tailscale)", color = if (onRemote) HlOk else HlInk, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             // Local Phone Host Control Card (Hardened C-2: Keystore-enforced local policy!)
             item {
                 Column(
@@ -392,7 +419,8 @@ fun DevicesScreen(
                         }
                     }
                     if (!isMe && dev.caps.host) {
-                        if (!dev.online && dev.platform in setOf("windows", "linux", "macos") && state.wolMacs.isNotEmpty()) {
+                        val canWake = state.wolMacs.isNotEmpty() || state.wakeWebhookUrl.isNotBlank()
+                        if (!dev.online && dev.platform in setOf("windows", "linux", "macos") && canWake) {
                             OutlinedButton(onClick = { state.wakeSavedPc() }) {
                                 Icon(Icons.Default.PowerSettingsNew, null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -415,59 +443,95 @@ fun DevicesScreen(
         }
     }
 
-    // Diagnostics & Permissions dialog
+    // Diagnostics, University Remote Access (Tailscale + Wake Webhook) & Permissions dialog
     if (state.showDiagnostics) {
         val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryIgnored = pm.isIgnoringBatteryOptimizations(context.packageName)
+        var tsInput by remember(state.remoteUrl) { mutableStateOf(state.remoteUrl) }
+        var hookInput by remember(state.wakeWebhookUrl) { mutableStateOf(state.wakeWebhookUrl) }
         LaunchedEffect(Unit) { state.runPingCheck() }
 
         AlertDialog(
             onDismissRequest = { state.showDiagnostics = false },
             containerColor = HlSurface,
-            title = { Text("Connection Health & Permissions", color = HlInk) },
+            title = { Text("Health, Tailscale & Wake", color = HlInk) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     val ping = state.lastPing
                     Text(
                         when {
                             ping == null -> "Server ping: checking..."
                             ping.ok -> "Server reachable: ${ping.latencyMs} ms (${ping.hostName ?: "PC"})"
-                            else -> "Server unreachable: ${ping.error} (check Wi-Fi & Firewall TCP 8080 / UDP 48080)"
+                            else -> "Server unreachable: ${ping.error}"
                         },
                         color = if (ping?.ok == true) HlOk else HlWarn,
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
                     Text(
-                        "Camera (QR scan): ${if (hasCamera) "Granted" else "Not granted"}",
-                        color = if (hasCamera) HlOk else HlMuted,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        "Remote Touch (Accessibility): ${if (state.accessibilityEnabled) "Enabled" else "Off"}",
-                        color = if (state.accessibilityEnabled) HlOk else HlMuted,
-                        fontSize = 13.sp
+                        "Camera: ${if (hasCamera) "OK" else "Missing"} • Accessibility: ${if (state.accessibilityEnabled) "ON" else "Off"} • Battery: ${if (batteryIgnored) "Unrestricted" else "Restricted"}",
+                        color = HlMuted,
+                        fontSize = 12.sp
                     )
                     if (!state.accessibilityEnabled) {
                         OutlinedButton(onClick = onOpenAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
-                            Text("Open Accessibility Settings", fontSize = 12.sp)
+                            Text("Enable Remote Touch (Accessibility)", fontSize = 12.sp)
                         }
                     }
-                    Text(
-                        "Background battery exemption: ${if (batteryIgnored) "Enabled" else "Restricted"}",
-                        color = if (batteryIgnored) HlOk else HlMuted,
-                        fontSize = 13.sp
-                    )
                     if (!batteryIgnored) {
                         OutlinedButton(onClick = onRequestBatteryOptimization, modifier = Modifier.fillMaxWidth()) {
                             Text("Allow Unrestricted Background", fontSize = 12.sp)
                         }
                     }
-                    Text(
-                        "Saved Wake-on-LAN MACs: ${state.wolMacs.size}",
-                        color = HlMuted,
-                        fontSize = 12.sp
+                    OutlinedTextField(
+                        value = tsInput,
+                        onValueChange = { tsInput = it },
+                        label = { Text("Remote / Tailscale URL (university)") },
+                        placeholder = { Text("http://100.x.y.z:8080") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedButton(
+                        onClick = {
+                            state.saveRemoteUrl(tsInput)
+                            if (tsInput.trim().startsWith("http")) state.switchToUrl(tsInput)
+                            else Toast.makeText(context, "Cleared Remote URL", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save & Switch to Tailscale", fontSize = 12.sp) }
+                    OutlinedTextField(
+                        value = hookInput,
+                        onValueChange = { hookInput = it },
+                        label = { Text("Remote Wake Webhook URL (optional)") },
+                        placeholder = { Text("https://smart-plug-or-router/wake") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                state.saveWakeWebhookUrl(hookInput)
+                                Toast.makeText(context, "Wake webhook saved", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save Hook", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                state.saveWakeWebhookUrl(hookInput)
+                                state.wakeSavedPc()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Test Wake", fontSize = 12.sp) }
+                    }
+                    Text(
+                        "University tip: install free Tailscale on both your laptop & phone for direct P2P access, and leave your laptop in Sleep (or use a smart plug + Wake Webhook).",
+                        color = HlMuted,
+                        fontSize = 11.sp
+                    )
+                    Text("Saved LAN WoL MACs: ${state.wolMacs.size}", color = HlMuted, fontSize = 11.sp)
                     OutlinedButton(
                         onClick = { state.scanLan(autoSwitchIfOffline = true) },
                         modifier = Modifier.fillMaxWidth()
@@ -532,6 +596,10 @@ fun DevicesScreen(
                                                         state.updateServerUrl(discoveredUrl)
                                                         state.retryConnect()
                                                     }
+                                                    val tsUrl = hello.optString("tailscaleUrl")
+                                                    if (tsUrl.startsWith("http")) {
+                                                        state.saveRemoteUrl(tsUrl)
+                                                    }
                                                     val macArr = hello.optJSONArray("macs")
                                                     if (macArr != null) {
                                                         val list = (0 until macArr.length()).map { macArr.getString(it) }
@@ -551,9 +619,25 @@ fun DevicesScreen(
                                 }
                             }
                         }
-                        btStatus?.let { Text(it, color = HlWarn, fontSize = 12.sp) }
+                        if (state.bluetooth.canReconnect) {
+                            OutlinedButton(
+                                onClick = {
+                                    btStatus = "Reconnecting..."
+                                    scope.launch {
+                                        try {
+                                            state.bluetooth.reconnect(context)
+                                            btStatus = "Reconnected!"
+                                        } catch (e: Exception) {
+                                            btStatus = e.message ?: "Reconnect failed"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Reconnect Last PC", fontSize = 12.sp) }
+                        }
+                        (btStatus ?: btLastError)?.let { Text(it, color = HlWarn, fontSize = 12.sp) }
                     } else {
-                        Text("Bluetooth Trackpad (tap=click, drag=move, long=right-click):", color = HlMuted, fontSize = 11.sp)
+                        Text("Smooth 60 Hz Bluetooth Trackpad (tap=click, drag=move, long=right-click):", color = HlMuted, fontSize = 11.sp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -579,11 +663,7 @@ fun DevicesScreen(
                                 .pointerInput(Unit) {
                                     detectDragGestures { change, drag ->
                                         change.consume()
-                                        scope.launch {
-                                            state.bluetooth.send(
-                                                JSONObject().put("t", "mm").put("dx", drag.x * 1.8).put("dy", drag.y * 1.8)
-                                            )
-                                        }
+                                        state.bluetooth.queueMove(drag.x * 1.8f, drag.y * 1.8f)
                                     }
                                 },
                             contentAlignment = Alignment.Center

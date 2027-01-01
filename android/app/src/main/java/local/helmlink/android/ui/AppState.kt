@@ -85,6 +85,9 @@ class AppState(private val context: Context) {
     var discovering by mutableStateOf(false)
     var lastPing by mutableStateOf<PingResult?>(null)
     var wolMacs by mutableStateOf<Set<String>>(loadSavedMacs())
+    var homeUrl by mutableStateOf(vault.get(KEY_HOME_URL) ?: "")
+    var remoteUrl by mutableStateOf(vault.get(KEY_REMOTE_URL) ?: "")
+    var wakeWebhookUrl by mutableStateOf(vault.get(KEY_WAKE_WEBHOOK) ?: "")
     var showDiagnostics by mutableStateOf(false)
     var showBluetooth by mutableStateOf(false)
 
@@ -96,6 +99,29 @@ class AppState(private val context: Context) {
     private var stateCollectJob: Job? = null
     private var booted = false
     private var lastAutoScanAt = 0L
+
+    private fun isTailscaleAddr(url: String): Boolean =
+        Regex("^https?://100\\.(6[4-9]|[7-9]\\d|1[0-1]\\d|12[0-7])\\.").containsMatchIn(url)
+
+    fun saveRemoteUrl(url: String) {
+        val clean = url.trim().trimEnd('/')
+        remoteUrl = clean
+        vault.put(KEY_REMOTE_URL, clean.ifEmpty { null })
+    }
+
+    fun saveWakeWebhookUrl(url: String) {
+        val clean = url.trim()
+        wakeWebhookUrl = clean
+        vault.put(KEY_WAKE_WEBHOOK, clean.ifEmpty { null })
+    }
+
+    fun switchToUrl(url: String) {
+        val clean = url.trim().trimEnd('/')
+        if (clean.isEmpty()) return
+        updateServerUrl(clean)
+        statusBanner = "Switched to $clean"
+        if (api.isSignedIn && api.deviceToken != null) connectSignal()
+    }
 
     private fun loadSavedMacs(): Set<String> {
         val raw = vault.get(KEY_WOL_MACS) ?: return emptySet()
@@ -123,12 +149,21 @@ class AppState(private val context: Context) {
             try {
                 val hosts = LanDiscovery.discover()
                 discoveredHosts = hosts
-                hosts.forEach { saveMacs(it.macs) }
-                if (autoSwitchIfOffline && hosts.size == 1 && hosts[0].url != api.serverUrl) {
-                    val found = hosts[0]
-                    updateServerUrl(found.url)
-                    statusBanner = "Auto-discovered ${found.name} at ${found.url} — reconnecting..."
-                    if (api.isSignedIn && api.deviceToken != null) connectSignal()
+                hosts.forEach {
+                    saveMacs(it.macs)
+                    it.tailscaleUrl?.let { ts -> saveRemoteUrl(ts) }
+                }
+                if (autoSwitchIfOffline) {
+                    if (hosts.size == 1 && hosts[0].url != api.serverUrl) {
+                        val found = hosts[0]
+                        updateServerUrl(found.url)
+                        statusBanner = "Auto-discovered ${found.name} on Home Wi-Fi — reconnecting..."
+                        if (api.isSignedIn && api.deviceToken != null) connectSignal()
+                    } else if (hosts.isEmpty() && remoteUrl.isNotBlank() && remoteUrl != api.serverUrl) {
+                        updateServerUrl(remoteUrl)
+                        statusBanner = "Away from home Wi-Fi — switching to Tailscale ($remoteUrl)..."
+                        if (api.isSignedIn && api.deviceToken != null) connectSignal()
+                    }
                 }
             } finally {
                 discovering = false
@@ -140,19 +175,31 @@ class AppState(private val context: Context) {
         scope.launch {
             val res = LanDiscovery.pingHealth(api.serverUrl, api.http)
             lastPing = res
-            if (res.ok && res.macs.isNotEmpty()) saveMacs(res.macs)
+            if (res.ok) {
+                if (res.macs.isNotEmpty()) saveMacs(res.macs)
+                res.tailscaleUrl?.let { saveRemoteUrl(it) }
+            }
         }
     }
 
     fun wakeSavedPc() {
         val macs = wolMacs
-        if (macs.isEmpty()) {
-            statusBanner = "No PC MAC address saved yet. Connect once on Wi-Fi first so Wake-on-LAN can learn it."
+        val webhook = wakeWebhookUrl.trim()
+        if (macs.isEmpty() && webhook.isEmpty()) {
+            statusBanner = "Connect once on Wi-Fi (to save MAC) or add a Wake Webhook URL in Diagnostics."
             return
         }
         scope.launch {
-            val count = LanDiscovery.sendWakeOnLan(macs)
-            statusBanner = if (count > 0) "Wake-on-LAN packet sent to your PC." else "Could not send Wake-on-LAN packet."
+            val notes = mutableListOf<String>()
+            if (macs.isNotEmpty()) {
+                val count = LanDiscovery.sendWakeOnLan(macs)
+                notes.add(if (count > 0) "LAN WoL sent" else "LAN WoL failed")
+            }
+            if (webhook.isNotEmpty()) {
+                val (_, msg) = LanDiscovery.triggerWakeWebhook(webhook, api.http)
+                notes.add(msg)
+            }
+            statusBanner = notes.joinToString(" • ")
         }
     }
 
@@ -181,6 +228,14 @@ class AppState(private val context: Context) {
         val saved = clean.trim().trimEnd('/')
         if (saved.isNotEmpty()) {
             api.serverUrl = saved
+            if (saved.startsWith("http://") || saved.startsWith("https://")) {
+                if (isTailscaleAddr(saved)) {
+                    saveRemoteUrl(saved)
+                } else {
+                    homeUrl = saved
+                    vault.put(KEY_HOME_URL, saved)
+                }
+            }
         }
     }
 
@@ -539,5 +594,8 @@ class AppState(private val context: Context) {
 
     companion object {
         private const val KEY_WOL_MACS = "hl.wol_macs"
+        private const val KEY_HOME_URL = "hl.home_url"
+        private const val KEY_REMOTE_URL = "hl.remote_url"
+        private const val KEY_WAKE_WEBHOOK = "hl.wake_webhook"
     }
 }
